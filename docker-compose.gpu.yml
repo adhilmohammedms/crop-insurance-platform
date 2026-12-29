@@ -1,0 +1,8 @@
+# Runs the flood model on an NVIDIA graphics card. scripts/start.* adds this file by itself when it finds one:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+# The first build downloads about 2 GB more. If the card cannot be used, the model falls back to the processor.
+services:
+  model:
+    image: crop-insurance/model-gpu
+    build: { args: { REQUIREMENTS: requirements-gpu.txt } }
+    deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }] } } }

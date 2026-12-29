@@ -166,7 +166,7 @@ def evidence_checks(db: Session, claim: Claim, files: Iterable[ClaimFile], scan:
         if far > FAR_FROM_FIELD_KM:
             add("photo_place", "warning", "Taken away from the field", f"A photo was taken about {far:.0f} km from the registered field.")
         else:
-            add("photo_place", "ok", "Taken near the field", f"{len(placed)} file(s) carry a location within {FAR_FROM_FIELD_KM:.0f} km of the field.")
+            add("photo_place", "ok", "Taken near the field", f"{len(placed)} of {len(files)} pictures carry a location within {FAR_FROM_FIELD_KM:.0f} km of the field.")
     else:
         add("photo_place", "info", "No photo location", "The photos or the field do not carry a location, so it cannot be checked.")
 
@@ -316,6 +316,11 @@ def submit_claim(db: Session, farmer: Farmer, *, key: uuid.UUID, policy_id: uuid
             file.claim_id = claim.id
             for scan in db.scalars(select(Scan).where(Scan.file_id == file.id).with_for_update()):
                 scan.claim_id = claim.id
+    if cause == "flood":                      # an aerial image of a flood is always checked, even if the app did not ask for it
+        db.flush()
+        for image in db.scalars(select(ClaimFile).where(ClaimFile.claim_id == claim.id, ClaimFile.kind == "aerial")).all():
+            if not db.scalar(select(Scan.id).where(Scan.file_id == image.id).limit(1)):
+                queue_scan(db, image, farmer.user_id, None)
     refresh_evidence(db, claim)
     db.add(ChainJob(kind="claim", claim_id=claim.id))
     audit(db, farmer.user_id, "claim_sent", claim, previous=previous.code if previous else None)

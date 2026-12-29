@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     draft_file_hours: int = 72
 
     # insurance rules
-    claim_window_days: int = 30            # how long after the damage a claim can be sent
+    claim_window_days: int = 30            # how long after the end of a policy a claim can be sent
     insurer_opening_balance_rupees: int = 5_000_000
 
     # demo data

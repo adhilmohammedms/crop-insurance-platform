@@ -137,6 +137,22 @@ def test_corrected_claim_keeps_the_flood_result(farmer, officer):
     assert farmer.get(f"/claims/{new['code']}/verify")["state"] == "matches"
 
 
+def test_a_flood_image_is_always_checked(farmer, officer):
+    """Even when the app did not ask for it: a new image, and an old one whose cause was corrected to flood."""
+    image = farmer.upload(aerial(0.3), "aerial", image_type="colour")
+    code = farmer.claim(files=[farmer.upload()["id"], image["id"]], cause="storm")["code"]
+    settle()
+    assert farmer.get(f"/claims/{code}")["scans"] == []                                            # storm is never measured
+    officer.post(f"/claims/{code}/reject", json={"reason_type": "form_error", "reason_text": "This looks like a flood"})
+    settle()
+    files = [f["id"] for f in farmer.get(f"/claims/{code}")["files"]]
+    new = farmer.claim(previous_code=code, files=files, cause="flood")["code"]
+    run_scans()
+    settle()
+    assert abs(farmer.get(f"/claims/{new}")["damage_percent"] - 30) < 0.5
+    assert farmer.get(f"/claims/{new}/verify")["state"] == "matches"
+
+
 def test_phone_notifications(farmer, officer, monkeypatch):
     assert len(farmer.get("/push/key")["key"]) > 80
     address = {"endpoint": "https://push.example/" + uuid.uuid4().hex, "keys": {"p256dh": "k", "auth": "a"}, "expirationTime": None}

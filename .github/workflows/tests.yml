@@ -64,3 +64,35 @@ jobs:
         working-directory: backend
       - run: python -m pytest -q tests/test_${{ matrix.suite }}.py
         working-directory: backend
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
+  # the whole platform in Docker, used through a real browser at phone and desktop size
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults: { run: { working-directory: e2e } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: e2e/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc --noEmit
+      - run: npx playwright install --with-deps chromium
+      - run: node stack.mjs up
+      - run: npx playwright test
+      - if: failure()
+        run: docker compose -p crop-e2e logs --no-color --tail 200 > e2e/playwright-report/containers.log 2>&1 || true
+        working-directory: .
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: browser-tests, path: "e2e/playwright-report\ne2e/test-results", retention-days: 5 }

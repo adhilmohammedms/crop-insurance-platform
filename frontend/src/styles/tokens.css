@@ -1,0 +1,64 @@
+/* CropShield design system: the only place where colours, type sizes and spacing are defined. */
+:root {
+  /* ink and surfaces: pale paddy-field greys */
+  --ink: #10231c;
+  --ink-2: #41564d;
+  --ink-3: #5d7067;
+  --line: #d5ded6;
+  --line-strong: #8a9c91;
+  --ground: #f1f5ee;
+  --surface: #ffffff;
+  --surface-2: #f7faf5;
+
+  /* brand */
+  --field-900: #0a2e22;
+  --field-800: #0d4430;
+  --field-700: #0b5a39;
+  --field-600: #0c7046;
+  --field-300: #8cc9a1;
+  --field-100: #dff0e3;
+  --marigold: #f4b223;
+  --marigold-100: #fff1cf;
+  --water: #1268c4;
+  --water-100: #e0eefb;
+
+  /* states: text, background, line */
+  --ok: #0a6b40;
+  --ok-bg: #def3e4;
+  --wait: #7a4d00;
+  --wait-bg: #ffefc9;
+  --bad: #a3281c;
+  --bad-bg: #fde7e2;
+  --info: #0f5296;
+  --info-bg: #e0eefb;
+  --calm: #45584f;
+  --calm-bg: #e6ece6;
+
+  --focus: #1268c4;
+
+  --display: "Anek Latin Variable", "Mukta", system-ui, sans-serif;
+  --body: "Mukta", "Anek Latin Variable", system-ui, sans-serif;
+
+  --t-xs: 0.8125rem;
+  --t-sm: 0.9375rem;
+  --t-md: 1.0625rem;
+  --t-lg: 1.25rem;
+  --t-xl: 1.5625rem;
+  --t-2xl: clamp(1.75rem, 1.45rem + 1.3vw, 2.25rem);
+  --t-3xl: clamp(2.125rem, 1.7rem + 2.1vw, 3rem);
+
+  --s1: 0.25rem;
+  --s2: 0.5rem;
+  --s3: 0.75rem;
+  --s4: 1rem;
+  --s5: 1.5rem;
+  --s6: 2rem;
+  --s7: 3rem;
+
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
+  --shadow-1: 0 1px 2px rgb(16 35 28 / 0.06), 0 1px 0 rgb(16 35 28 / 0.03);
+  --shadow-2: 0 10px 30px -12px rgb(16 35 28 / 0.28), 0 2px 6px rgb(16 35 28 / 0.08);
+  --tap: 48px;
+}

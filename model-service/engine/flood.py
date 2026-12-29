@@ -384,6 +384,8 @@ def pick_providers() -> List[str]:
     if os.environ.get("SCAN_DEVICE", "auto").lower() == "cpu":
         return ["CPUExecutionProvider"]
     available = ort.get_available_providers()
+    if "CUDAExecutionProvider" in available and hasattr(ort, "preload_dlls"):
+        ort.preload_dlls()                       # the CUDA libraries that pip installed next to it
     return [p for p in ("CUDAExecutionProvider",) if p in available] + ["CPUExecutionProvider"]
 
 

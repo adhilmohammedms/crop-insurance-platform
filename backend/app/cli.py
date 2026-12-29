@@ -55,12 +55,19 @@ def main() -> None:
         command = commands.add_parser(name)
         command.add_argument("role", choices=["farmer", "officer"])
         command.add_argument("login")
-    commands.add_parser("demo-logins")
+    commands.add_parser("demo-logins").add_argument("--json", action="store_true", help="for the browser tests")
     commands.add_parser("top-up").add_argument("rupees", type=int)
+    commands.add_parser("qr").add_argument("link")
     args = parser.parse_args()
+
+    if args.command == "qr":
+        import segno
+        return segno.make(args.link, error="m").terminal(compact=True)
 
     if args.command == "demo-logins":
         words = json.loads(get_settings().secret("demo_passwords.json"))
+        if args.json:
+            return print(json.dumps(words))
         with session_scope() as db:
             officer = db.scalar(select(User).where(User.role == "officer", User.is_demo))
             farmers = db.scalars(select(User).join(Farmer).where(User.is_demo).order_by(Farmer.number)).all()

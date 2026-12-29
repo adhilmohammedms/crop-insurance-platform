@@ -119,7 +119,7 @@ services:
     environment:
       SCAN_VIEWS: ${SCAN_VIEWS:-2}
     volumes:
-      - ./models:/models:ro
+      - ${MODELS_DIR:-./models}:/models:ro
       - files:/data/files
     depends_on: { setup: { condition: service_completed_successfully } }
     healthcheck:

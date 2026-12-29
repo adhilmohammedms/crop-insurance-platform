@@ -46,12 +46,12 @@ FARMERS = [
         ("House field", "56", "vegetables", 75, 23.2505, 88.4344, "TOTAL-CARE", 100), ("Far field", "59/1", "paddy", 160, 23.2551, 88.4402, "FLOOD-SHIELD", 60)]),
 ]
 
-# farmer, plot, days since the damage, cause, scene of the photos, aerial (type, flooded share), text, decision
+# farmer, plot, days since the damage, cause, number of photos, aerial image (type, flooded share, drawing number), text, decision
 CLAIMS = [
-    dict(key="a", farmer=0, plot=0, days=12, cause="flood", photos=2, aerial=("infrared", 0.42),
+    dict(key="a", farmer=0, plot=0, days=12, cause="flood", photos=2, aerial=("infrared", 0.42, 34),
          text="The river came over the bank at night. About half of the field was under water for four days and the plants there are rotting.",
          decide=("approve", 62_500 * RUPEE)),
-    dict(key="b", farmer=1, plot=0, days=3, cause="flood", photos=2, aerial=("colour", 0.62),
+    dict(key="b", farmer=1, plot=0, days=3, cause="flood", photos=2, aerial=("colour", 0.62, 51),
          text="After two days of heavy rain the lower part of the field is still under water. The maize there has turned yellow."),
     dict(key="c", farmer=2, plot=0, days=9, cause="drought", photos=2, aerial=None,
          text="There was no rain for seven weeks and the canal is dry. The soil has deep cracks and most of the wheat has dried up."),
@@ -62,7 +62,7 @@ CLAIMS = [
          text="The canal broke and water ran into the field. I do not have a picture from above."),
     dict(key="f", farmer=5, plot=0, days=20, cause="pest", photos=2, aerial=None,
          text="Insects have eaten the leaves of nearly all plants. Spraying twice did not help.", decide=("approve", 18_000 * RUPEE)),
-    dict(key="g", farmer=5, plot=1, days=6, cause="flood", photos=1, aerial=("infrared", 0.28), wrong_crop="wheat",
+    dict(key="g", farmer=5, plot=1, days=6, cause="flood", photos=1, aerial=("infrared", 0.28, 41), wrong_crop="wheat",
          text="Water from the pond ran over into the field.",
          decide=("reject", "form_error", "The form says wheat, but the photo and your field record show paddy. Please correct the crop and send the claim again."),
          again="Water from the pond ran over into the field. I corrected the crop: it is paddy."),
@@ -113,9 +113,9 @@ def send(index: int, item: dict) -> None:
             draw.ground_photo(item["cause"], 10 * index + n + 1), taken + dt.timedelta(minutes=3 * n), (plot.latitude + 0.0004 * n, plot.longitude + 0.0003)))
             for n in range(item["photos"])]
         if item["aerial"]:
-            kind, share = item["aerial"]
+            kind, share, seed = item["aerial"]
             aerial = upload(db, farmer, f"{item['key']}-aerial", "aerial", kind,
-                            draw.as_jpeg(draw.aerial(kind, share, index + 20)[0], taken, (plot.latitude, plot.longitude)))
+                            draw.as_jpeg(draw.aerial(kind, share, seed)[0], taken, (plot.latitude, plot.longitude)))
             files.append(aerial)
             if not db.scalar(select(Scan.id).where(Scan.file_id == aerial.id)):
                 rules.queue_scan(db, aerial, farmer.user_id, None)

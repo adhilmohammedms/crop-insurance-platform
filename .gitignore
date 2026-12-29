@@ -42,3 +42,4 @@ playwright-report/
 Thumbs.db
 .idea/
 .vscode/
+/e2e/.models/

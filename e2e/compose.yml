@@ -1,0 +1,4 @@
+# Extra settings for the test installation (see stack.mjs): many test farmers register from one address.
+services:
+  api:
+    environment: { CROP_REGISTER_MAX_PER_HOUR: "10000", CROP_LOGIN_MAX_FAILURES_ADDRESS: "10000" }

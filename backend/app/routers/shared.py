@@ -35,6 +35,7 @@ def options(db: Session = Depends(get_db)) -> dict:
         "crops": catalog.CROPS, "causes": catalog.CAUSES, "reasons": catalog.REASONS, "states": catalog.STATES,
         "products": [views.product(p) for p in db.scalars(select(Product).order_by(Product.position))],
         "limits": {"photo_mb": s.max_photo_mb, "aerial_mb": s.max_aerial_mb, "photos": s.max_photos, "claim_window_days": s.claim_window_days},
+        "demo": s.demo_data,
     }
 
 
