@@ -14,6 +14,7 @@ import argparse
 import getpass
 import json
 import sys
+import time
 
 from sqlalchemy import delete, select
 
@@ -21,7 +22,7 @@ from .bootstrap import readable_password
 from .catalog import rupees
 from .config import get_settings
 from .db import session_scope
-from .models import Farmer, LoginSession, User
+from .models import AuditEntry, Farmer, LoginSession, User
 from .security import hash_password
 
 
@@ -68,11 +69,24 @@ def main() -> None:
         words = json.loads(get_settings().secret("demo_passwords.json"))
         if args.json:
             return print(json.dumps(words))
-        with session_scope() as db:
-            officer = db.scalar(select(User).where(User.role == "officer", User.is_demo))
-            farmers = db.scalars(select(User).join(Farmer).where(User.is_demo).order_by(Farmer.number)).all()
-        if officer is None:
-            sys.exit("The demo data is not loaded.")
+        if not get_settings().demo_data:
+            sys.exit("The demo data is switched off (DEMO_DATA in .env).")
+        from .demo import FARMERS
+        # right after the first start, the demo people are still being created
+        for attempt in range(60):
+            with session_scope() as db:
+                officer = db.scalar(select(User).where(User.role == "officer", User.is_demo))
+                farmers = db.scalars(select(User).join(Farmer).where(User.is_demo).order_by(Farmer.number)).all()
+                complete = db.scalar(select(AuditEntry.id).where(AuditEntry.action == "demo_loaded").limit(1)) is not None
+            if complete or (officer and len(farmers) == len(FARMERS)):
+                break
+            if attempt == 0:
+                print("The demo people are being created, one moment ...", file=sys.stderr)
+            time.sleep(1)
+        else:
+            sys.exit("The demo data is not loaded. Look at: docker compose logs demo")
+        if not complete:
+            print("Demo claims are still being added. They are all there in about a minute.\n")
         print(f"OFFICER PORTAL\n  Officer ID: {officer.login}\n  Password:   {words['officer']}\n")
         print(f"FARMER PORTAL (the same password for all {len(farmers)} demo farmers)\n  Password:   {words['farmer']}")
         for farmer in farmers:
