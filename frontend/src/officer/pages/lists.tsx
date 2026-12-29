@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Search, TriangleAlert } from "lucide-react";
-import { useDeferredValue, useEffect, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useDeferredValue, useEffect, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api } from "../../shared/api";
 import { ago, date, hectares, money, percent, plural } from "../../shared/format";
@@ -34,7 +34,7 @@ export function PoliciesPage() {
               <Link to="/claims" className={`card card-link kpi ${o.claims.pending ? "hot" : ""}`}><b>{o.claims.pending}</b><span>{o.claims.pending === 1 ? "claim waits" : "claims wait"} for you</span></Link>
               <Link to="/claims?status=approved" className="card card-link kpi"><b>{o.claims.approved}</b><span className="muted">approved</span></Link>
               <Link to="/claims?status=rejected" className="card card-link kpi"><b>{o.claims.rejected}</b><span className="muted">rejected</span></Link>
-              <div className="card kpi"><b>{money(o.paid)}</b><span className="muted">paid (test money)</span></div>
+              <div className="card kpi"><b style={{ "--letters": money(o.paid).length } as CSSProperties}>{money(o.paid)}</b><span className="muted">paid (test money)</span></div>
             </div>
             <ul className="products">
               {o.products.map((p) => (

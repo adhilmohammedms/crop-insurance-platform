@@ -1,10 +1,145 @@
-# Crop insurance platform
+# CropShield: smart contract crop insurance
+
+[![tests](https://github.com/adhilmohammedms/crop-insurance-platform/actions/workflows/tests.yml/badge.svg)](https://github.com/adhilmohammedms/crop-insurance-platform/actions/workflows/tests.yml)
 
 Final-year project: **Autonomous Smart Contract-Based Crop Insurance Platform**.
 
-Farmers report crop damage from their phone. An insurance officer checks the evidence and decides. Every claim, decision and (test) payment is
-recorded on a private blockchain, so nobody can change it later without being noticed.
+A farmer reports crop damage from a phone. For floods, a model marks the flooded part on an aerial image. An insurance officer looks at the
+evidence and decides. A smart contract pays the approved amount and records every step on a private blockchain, so nobody can change a
+claim later without being noticed.
 
-> Everything here is a demo: fictional people, test rupees, no real bank. The flood model is experimental and only assists the officer.
+> **This is a demo.** Fictional people, test rupees, no real bank. The flood model is experimental and only assists the officer.
 
-This README is completed at the end of the build. See [PROGRESS.md](PROGRESS.md) for what works right now.
+![Farmer app: home, flood map, payment](docs/images/farmer-app.jpg)
+
+![Officer portal: evidence and decision side by side](docs/images/officer-portal.jpg)
+
+*The photos in the demo are drawn by the computer.*
+
+## Start it
+
+You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (running), about 8 GB RAM and 10 GB of free disk space.
+
+```
+git clone https://github.com/adhilmohammedms/crop-insurance-platform.git
+cd crop-insurance-platform
+docker compose up -d --build
+```
+
+The first start takes some minutes. It creates its own passwords and keys, the database, the blockchain and the demo data.
+
+| | |
+|---|---|
+| Farmer portal | http://localhost:8080 |
+| Officer portal | http://localhost:8080/officer/ |
+| Show the demo logins | `docker compose exec api python -m app.cli demo-logins` |
+
+Every installation has its own random passwords, so they are not written here. New farmers can also register in the app.
+Please use made-up details, for example a phone number that starts with 555.
+
+**Flood model:** the trained files may not be shared, so they are not in this repo. Without them everything works except the flood check, and
+flood claims say "Needs manual assessment". Team members put the two files into `models/`, others can create a stand-in:
+[models/README.md](models/README.md).
+
+## Open it on a phone
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/tunnel.ps1      Windows
+sh scripts/tunnel.sh                                             macOS, Linux
+```
+
+This shows a public HTTPS link and a QR code. Scan it, log in, and choose *Add to Home screen* in the browser menu to install the app. Then switch
+on notifications under *Account*. (iPhone: install it first, notifications only work in the installed app.)
+
+The link works while this computer is on. It is new after every start. Close it with `-Stop` or `--stop`.
+
+## A five-minute tour
+
+1. **Farmer:** log in as the first demo farmer, *Report damage*, choose a field and *Flood*, add photos and send. Or open a claim that is already there.
+2. **Officer:** open *Claims*, choose the new claim, look at the evidence. *Approve*, type an amount, check it and pay. Or reject it with a reason.
+3. **Farmer:** the claim changes by itself. An approved claim shows the amount, date and transaction number. A rejected one shows the reason and can be corrected and sent again.
+4. **Show that cheating is noticed.** Change an amount directly in the database:
+
+   ```
+   docker compose exec db psql -U crop -c "update decisions set amount = 9900000 where claim_id = (select id from claims where code = 'CLM-2026-000001')"
+   ```
+
+   Open claim `CLM-2026-000001` as the officer and press *Verify*: "This record was changed!", with both values. (Amounts are stored in paise.) Put it back:
+
+   ```
+   docker compose exec db psql -U crop -c "update decisions set amount = 6250000 where claim_id = (select id from claims where code = 'CLM-2026-000001')"
+   ```
+
+5. **Show that nothing is lost.** Switch the blockchain off with `docker compose stop chain`, send a claim, and it says "Waiting to be recorded".
+   `docker compose start chain`, and it is recorded.
+
+## How it works
+
+```mermaid
+flowchart LR
+  F[Farmer app<br/>phone, works offline] --> W[Web server]
+  O[Officer portal] --> W
+  W --> A[API<br/>FastAPI]
+  A --> D[(PostgreSQL<br/>personal data)]
+  A --> P[(Files<br/>photos, maps)]
+  D --> K[Worker]
+  K --> M[Flood model]
+  K --> C[Private blockchain<br/>Besu + 4 contracts]
+```
+
+- The API saves a claim or decision together with a *job*. The worker writes the job to the blockchain and waits for the confirmation.
+  Only then the claim is shown as recorded, approved or rejected. If anything is down, the job waits and is tried again, and it can never pay twice.
+- **On the blockchain:** IDs, crop, cause, dates, damage %, amount, transaction number, type of rejection, and hashes of the photos, the account number and the
+  full rejection reason. **Only in the database:** names, phone numbers, account numbers, photos, full texts.
+- The contract itself refuses a second decision, an amount above the remaining cover, and a payment the insurer cannot afford.
+
+| Folder | What |
+|---|---|
+| `frontend/` | both portals, React and TypeScript |
+| `backend/` | API, worker, admin commands, Python |
+| `blockchain/` | contracts in Solidity, with tests |
+| `model-service/` | flood model server |
+| `e2e/` | browser tests and page pictures |
+| `gateway/`, `scripts/` | web server settings, start and phone link scripts |
+| `docs/` | [brief](docs/SPEC.md), [decisions and reasons](docs/DECISIONS.md), [test report](docs/TEST_REPORT.md) |
+
+## Useful commands
+
+| | |
+|---|---|
+| Stop, keep all data | `docker compose stop` |
+| Start again | `docker compose up -d` |
+| What is running | `docker compose ps` |
+| Messages of one part | `docker compose logs --tail 50 worker` |
+| New officer | `docker compose exec api python -m app.cli create-officer OFF-002 "Full Name"` |
+| New password | `docker compose exec api python -m app.cli reset-password farmer 5550001001` |
+| More test money for the insurer | `docker compose exec api python -m app.cli top-up 1000000` |
+
+`docker compose down -v` deletes **all** data, including the blockchain.
+
+Settings can be put into a file called `.env`, see [.env.example](.env.example). With an NVIDIA graphics card, `scripts/start.ps1 -Gpu` or
+`scripts/start.sh --gpu` makes the flood check faster.
+
+## If something does not work
+
+| Problem | Try |
+|---|---|
+| "port is already allocated" | Put `PORT=8090` into `.env`, start again, open http://localhost:8090 |
+| The page says the server is starting | Wait a minute, then look at `docker compose ps` |
+| "Flood model is not installed" | Add the model files (see above), then `docker compose restart model` |
+| Very slow, or parts restart | Give Docker at least 6 GB: *Docker Desktop, Settings, Resources* |
+| The phone link does not open | Wait a minute, or run the script again for a new link |
+
+## What it cannot do
+
+- The flood model learned from fields in the **USA**. It has not been checked on Indian crops, and paddy normally stands in water, which it can take for a flood.
+- It only measures **flood**. Drought, pests, fire, storm and other damage always go to manual assessment.
+- It needs an **aerial** image at about 10 cm per pixel. Phone photos are evidence for the officer, no percentage is calculated from them.
+- The blockchain is private and has one node. It shows changes in the database, but whoever controls the server and all its keys could start a new chain.
+- The bank is simulated.
+
+## Working on it
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), [PROGRESS.md](PROGRESS.md) and [CHANGELOG.md](CHANGELOG.md).
+
+Flood model data: M. T. Chiu et al., *Agriculture-Vision: A Large Aerial Image Database for Agricultural Pattern Analysis*, CVPR 2020.

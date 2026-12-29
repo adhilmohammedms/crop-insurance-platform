@@ -10,7 +10,7 @@ export const base = process.env.BASE_URL ?? "http://127.0.0.1:8090";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const env = { ...process.env, PORT: "8090", BIND_ADDRESS: "127.0.0.1", MODELS_DIR: "./e2e/.models", MSYS_NO_PATHCONV: "1" };
 const run = (args, options = {}) => execFileSync("docker", args, { cwd: root, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], ...options });
-export const compose = (...args) => run(["compose", "-p", project, "-f", "docker-compose.yml", "-f", "e2e/compose.yml", ...args]);
+export const compose = (...args) => run(["compose", "-p", project, "-f", "docker-compose.yml", "-f", "e2e/test-settings.yml", ...args]);
 export const sql = (query) => compose("exec", "-T", "db", "psql", "-U", "crop", "-tAc", query).trim();
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -90,6 +90,14 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: node stack.mjs up
       - run: npx playwright test
+      - name: the start command of the README
+        working-directory: .
+        run: |
+          docker compose -p crop-e2e stop
+          sh scripts/start.sh
+          curl -sf http://localhost:8080/ | grep -q CropShield
+          curl -sf http://localhost:8080/officer/ | grep -q CropShield
+          docker compose exec -T api python -m app.cli demo-logins | grep -q OFF-001
       - if: failure()
         run: docker compose -p crop-e2e logs --no-color --tail 200 > e2e/playwright-report/containers.log 2>&1 || true
         working-directory: .
