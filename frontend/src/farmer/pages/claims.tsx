@@ -2,9 +2,9 @@ import { Check, Clock, FilePenLine, Lock, Send, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
 import { ago, date, dateTime, money, percent } from "../../shared/format";
-import { Photos, ScanResult } from "../../shared/pictures";
+import { LaterFailed, Photos, pickScan, ScanResult } from "../../shared/pictures";
 import type { Claim, ClaimRow, Status } from "../../shared/types";
-import { ChainBadge, Empty, LinkButton, Load, Notice, PageHead, StatusBadge } from "../../shared/ui";
+import { ChainBadge, Empty, Experimental, LinkButton, Load, Notice, PageHead, StatusBadge } from "../../shared/ui";
 import { VerifyPanel } from "../../shared/verify";
 import { useClaim, useClaims } from "../data";
 import { ManualOnly } from "./report";
@@ -55,7 +55,7 @@ export function ClaimPage() {
 }
 
 function Detail({ claim: c, sent }: { claim: Claim; sent: boolean }) {
-  const scan = c.cause === "flood" ? c.scans.find((s) => s.state === "done") ?? c.scans[0] : undefined;
+  const { shown: scan, failed } = c.cause === "flood" ? pickScan(c.scans) : {};
   return (
     <>
       <PageHead title={c.code} back="/claims" sub={`${c.cause_name}, ${c.plot_name}`}><StatusBadge status={c.status} /></PageHead>
@@ -74,19 +74,19 @@ function Detail({ claim: c, sent }: { claim: Claim; sent: boolean }) {
                 <div><dt>Cause</dt><dd>{c.cause_name}</dd></div>
                 <div><dt>When</dt><dd>{dateTime(c.damage_at)}</dd></div>
                 <div><dt>Policy</dt><dd><Link to={`/policies/${c.policy.id}`}>{c.product_name}</Link></dd></div>
-                <div><dt>Damage</dt><dd>{c.damage_percent == null ? "Manual assessment" : `${percent(c.damage_percent)} flooded`}</dd></div>
+                <div><dt>Damage</dt><dd>{c.damage_percent != null ? <span className="row" style={{ gap: 8, justifyContent: "flex-end" }}>{percent(c.damage_percent)} flooded{c.test_model ? " (test model)" : ""} <Experimental /></span> : c.checking ? "The flood check is running" : "Manual assessment"}</dd></div>
               </dl>
               <p style={{ whiteSpace: "pre-wrap" }}>{c.description}</p>
               <Photos files={c.files} />
             </section>
-            {scan ? <section className="card stack"><h2>Flood check</h2><ScanResult scan={scan} /></section>
+            {scan ? <section className="card stack"><h2>Flood check</h2><LaterFailed scan={failed} /><ScanResult scan={scan} /></section>
               : c.status === "pending" && (c.cause === "flood"
                 ? <Notice look="calm"><strong>Needs manual assessment.</strong> There is no picture from above yet. The officer can add one, and you will see the result here.</Notice>
                 : <ManualOnly cause={c.cause_name} />)}
           </div>
           <div className="stack">
             <Progress claim={c} />
-            {c.chain_state === "recorded" && <VerifyPanel area="farmer" code={c.code} />}
+            <VerifyPanel area="farmer" code={c.code} />
           </div>
         </div>
       </div>
@@ -145,7 +145,7 @@ function Progress({ claim: c }: { claim: Claim }) {
           <span className="dot">{c.chain_state === "recorded" ? <Lock size={15} aria-hidden /> : <Clock size={15} aria-hidden />}</span>
           <div>
             <strong>{c.chain_state === "recorded" ? "Recorded on the blockchain" : c.chain_state === "failed" ? "Could not be recorded" : "Waiting to be recorded"}</strong>
-            <p className="small muted">{c.chain.at ? dateTime(c.chain.at) : c.chain_state === "failed" ? "Please ask your insurance office." : "The blockchain is not reachable right now. We try again by ourselves. Your claim is safe."}</p>
+            <p className="small muted">{c.chain.at ? dateTime(c.chain.at) : c.chain_state === "failed" ? "Please ask your insurance office." : Date.now() - new Date(c.submitted_at).getTime() < 60_000 ? "This usually takes a few seconds." : "The blockchain is not reachable right now. We try again by ourselves. Your claim is safe."}</p>
             {c.chain.tx && c.chain_state === "recorded" && <Hash tx={c.chain.tx} />}
           </div>
         </li>

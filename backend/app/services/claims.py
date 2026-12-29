@@ -8,7 +8,7 @@ import secrets
 import uuid
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,7 @@ from ..models import (
     AuditEntry, ChainJob, Claim, ClaimFile, Decision, Farmer, Notification, Plot, Policy, Product, Scan, User,
 )
 from ..security import now
+from .evidence import Evidence, iso, latest_scan  # noqa: F401 - used by the other modules through this one
 
 LATE_AFTER_DAYS = 14
 FAR_FROM_FIELD_KM = 3.0
@@ -54,7 +55,7 @@ def policy_end(policy: Policy) -> dt.datetime:
 
 
 def committed(db: Session, policy: Policy) -> int:
-    """Paise already paid from this policy or about to be."""
+    """Paise already paid from this policy or about to be. This is what the limit is checked against."""
     return int(db.scalar(
         select(func.coalesce(func.sum(Decision.amount), 0)).join(Claim, Claim.id == Decision.claim_id)
         .where(Claim.policy_id == policy.id, Decision.kind == "approve")) or 0)
@@ -99,22 +100,8 @@ def take_policy(db: Session, farmer: Farmer, plot: Plot, product: Product, start
 
 # ---------------------------------------------------------------- evidence
 
-def latest_scan(claim: Claim) -> Optional[Scan]:
-    done = [s for s in claim.scans if s.state == "done"]
-    return max(done, key=lambda s: s.finished_at or s.created_at) if done else None
-
-
 def active_scan(claim: Claim) -> Optional[Scan]:
     return next((s for s in claim.scans if s.state in ("queued", "running")), None)
-
-
-def scan_summary(scan: Optional[Scan]) -> Optional[dict]:
-    """The part of a scan that is fingerprinted on the chain."""
-    if scan is None:
-        return None
-    result = scan.result or {}
-    return {"id": str(scan.id), "flood_bps": scan.flood_bps, "model": (result.get("model") or {}).get("version"),
-            "map": result.get("mask_sha256")}
 
 
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -133,7 +120,11 @@ def evidence_checks(db: Session, claim: Claim, files: Iterable[ClaimFile], scan:
     policy, product, plot = claim.policy, claim.policy.product, claim.plot
     files = list(files)
     photos = [f for f in files if f.kind == "photo"]
-    add("in_cover", "ok", "Policy was active", f"The damage date is inside {policy.start_date:%d %b %Y} to {policy.end_date:%d %b %Y}.")
+    if policy.created_at and policy.start_date == policy.created_at.astimezone(IST).date() and claim.damage_at < policy.created_at:
+        add("before_policy", "warning", "Damage before the policy was taken",
+            f"The policy was taken on {policy.created_at.astimezone(IST):%d %b %Y at %I:%M %p}, after the damage on the same day.")
+    else:
+        add("in_cover", "ok", "Policy was active", f"The damage date is inside {policy.start_date:%d %b %Y} to {policy.end_date:%d %b %Y}.")
     if claim.cause in product.causes:
         add("cause", "ok", "Cause is covered", f"{product.name} covers {CAUSES[claim.cause].lower()}.")
     else:
@@ -184,8 +175,14 @@ def evidence_checks(db: Session, claim: Claim, files: Iterable[ClaimFile], scan:
     else:
         add("reused", "ok", "Pictures are new", "None of the pictures appear in another claim.")
 
+    for file in files:
+        if wrong_type(file):
+            add("image_type", "warning", "Image type may be wrong",
+                f"The aerial image was marked as {file.image_type}, but it does not look like it. A flood percentage from it may be meaningless.")
     if claim.cause == "flood" and scan is not None:
         for note in ((scan.result or {}).get("quality") or {}).get("flags", []):
+            if note["code"] == "type_mismatch" and any(wrong_type(f) for f in files):
+                continue                                                    # said above already
             add("model_" + note["code"], "warning" if note["severity"] == "review" else "info", "Flood model note", note["message"])
         if claim.crop == "paddy":
             add("paddy", "info", "Paddy normally holds water", "Standing water in a paddy field is not always flood damage. Please check the photos too.")
@@ -197,34 +194,60 @@ def refresh_evidence(db: Session, claim: Claim) -> bool:
     db.flush()
     db.expire(claim, ["files", "scans"])
     before = (claim.photos_hash, claim.details_hash, claim.damage_bps)
-    scan = latest_scan(claim) if claim.cause == "flood" else None
-    salt = claim.farmer.salt
-    claim.damage_bps = scan.flood_bps if scan else None
-    claim.photos_hash = hashes.photos_hash((f.kind, f.sha256) for f in claim.files)
-    claim.account_hash = hashes.account_hash(salt, claim.account_name, claim.account_number, claim.bank_code)
-    claim.details_hash = hashes.details_hash(salt, claim.description, iso(claim.damage_at), scan_summary(scan))
-    claim.evidence_checks = evidence_checks(db, claim, claim.files, scan)
+    evidence = Evidence(claim)
+    claim.damage_bps, claim.photos_hash, claim.details_hash = evidence.damage_bps, evidence.photos_hash(), evidence.details_hash()
+    claim.evidence_checks = current_checks(db, claim)
     return before != (claim.photos_hash, claim.details_hash, claim.damage_bps)
 
 
-def iso(moment: dt.datetime) -> str:
-    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def current_checks(db: Session, claim: Claim) -> list[dict[str, Any]]:
+    return evidence_checks(db, claim, claim.files, latest_scan(claim) if claim.cause == "flood" else None)
+
+
+def wrong_type(file: ClaimFile) -> bool:
+    return file.kind == "aerial" and file.looks_like is not None and file.looks_like != file.image_type
 
 
 def evidence_changed(db: Session, claim: Claim) -> None:
+    """The worker compares the rows with the blockchain before it writes the new fingerprints there."""
     if refresh_evidence(db, claim) and claim.status == "pending":
         db.add(ChainJob(kind="evidence", claim_id=claim.id))
 
 
+def try_again(db: Session, officer: User, claim: Claim) -> None:
+    """The blockchain refused a record earlier. Put it back in the queue, after the cause was repaired."""
+    if claim.chain_state == "failed":
+        requeue_policy(db, claim.policy)
+        claim.chain_state = "waiting"
+        db.add(ChainJob(kind="claim", claim_id=claim.id))
+    elif claim.status == "pending" and failed_evidence(db, claim):
+        refresh_evidence(db, claim)
+        db.add(ChainJob(kind="evidence", claim_id=claim.id))
+    else:
+        raise AppError(409, "nothing_to_repeat", "Everything of this claim is already on the blockchain or on its way.")
+    audit(db, officer.id, "record_again", claim)
+
+
+def failed_evidence(db: Session, claim: Claim) -> Optional[ChainJob]:
+    last = db.scalar(select(ChainJob).where(ChainJob.claim_id == claim.id, ChainJob.kind == "evidence").order_by(ChainJob.id.desc()).limit(1))
+    return last if last and last.state == "failed" else None
+
+
+def requeue_policy(db: Session, policy: Policy) -> None:
+    if policy.chain_state == "failed":
+        policy.chain_state = "waiting"
+        db.add(ChainJob(kind="policy", policy_id=policy.id))
+
+
 # ---------------------------------------------------------------- scans
 
-def queue_scan(db: Session, file: ClaimFile, user_id: uuid.UUID, outline: Optional[list]) -> Scan:
+def queue_scan(db: Session, file: ClaimFile, user_id: uuid.UUID, outline: Optional[list], gsd_m: Optional[float] = None) -> Scan:
     if file.kind != "aerial":
         raise AppError(422, "not_aerial", "Only a picture taken from above can be checked for flood.")
     running = db.scalar(select(Scan).where(Scan.file_id == file.id, Scan.state.in_(("queued", "running"))))
     if running:
         return running
-    scan = Scan(file_id=file.id, claim_id=file.claim_id, requested_by=user_id, outline=outline)
+    scan = Scan(file_id=file.id, claim_id=file.claim_id, requested_by=user_id, outline=outline, gsd_m=gsd_m)
     try:
         with db.begin_nested():
             db.add(scan)
@@ -246,6 +269,8 @@ def submit_claim(db: Session, farmer: Farmer, *, key: uuid.UUID, policy_id: uuid
     if again:
         if again.farmer_id != farmer.user_id:
             raise not_found("This claim")
+        if not same_claim(db, again, policy_id, crop, cause, damage_at, description, file_ids, previous_code):
+            raise AppError(409, "already_sent", f"This claim was already sent as {again.code}. What you changed after that was not included.", claim=again.code)
         return again
     if policy is None:
         raise AppError(422, "unknown_policy", "Please choose one of your policies.", "policy_id")
@@ -276,10 +301,13 @@ def submit_claim(db: Session, farmer: Farmer, *, key: uuid.UUID, policy_id: uuid
             raise AppError(409, "already_corrected", f"This claim was already corrected and sent again as {newer}.", claim=newer)
 
     ids = list(dict.fromkeys(file_ids))
-    own = list(db.scalars(select(ClaimFile).where(ClaimFile.id.in_(ids), ClaimFile.uploaded_by == farmer.user_id).with_for_update()))
-    reusable = {previous.id} if previous else set()
-    if len(own) != len(ids) or any(f.claim_id and f.claim_id not in reusable for f in own):
-        raise AppError(422, "file_missing", "One of the photos is no longer available. Please add it again.", "files")
+    # the farmer's own new pictures, and everything that belongs to the claim being corrected (also what the officer added)
+    unused = and_(ClaimFile.uploaded_by == farmer.user_id, ClaimFile.claim_id.is_(None))
+    usable = or_(unused, ClaimFile.claim_id == previous.id) if previous else unused
+    own = list(db.scalars(select(ClaimFile).where(ClaimFile.id.in_(ids), usable).with_for_update()))
+    if len(own) != len(ids):
+        raise AppError(422, "file_missing", "A picture is no longer on the server. Please add it again.", "files",
+                       missing=[str(i) for i in ids if i not in {f.id for f in own}])
     if not any(f.kind == "photo" for f in own):
         raise AppError(422, "photo_needed", "Please add at least one photo of the damage.", "files")
     if sum(f.kind == "photo" for f in own) > get_settings().max_photos:
@@ -321,11 +349,22 @@ def submit_claim(db: Session, farmer: Farmer, *, key: uuid.UUID, policy_id: uuid
         for image in db.scalars(select(ClaimFile).where(ClaimFile.claim_id == claim.id, ClaimFile.kind == "aerial")).all():
             if not db.scalar(select(Scan.id).where(Scan.file_id == image.id).limit(1)):
                 queue_scan(db, image, farmer.user_id, None)
+    claim.account_hash = hashes.account_hash(farmer.salt, claim.account_name, claim.account_number, claim.bank_code)
     refresh_evidence(db, claim)
+    requeue_policy(db, policy)
     db.add(ChainJob(kind="claim", claim_id=claim.id))
     audit(db, farmer.user_id, "claim_sent", claim, previous=previous.code if previous else None)
     db.commit()
     return claim
+
+
+def same_claim(db: Session, claim: Claim, policy_id: uuid.UUID, crop: str, cause: str, damage_at: dt.datetime, description: str,
+               file_ids: list[uuid.UUID], previous_code: Optional[str]) -> bool:
+    """Is a repeated request really the same claim, or did the farmer change something in between?"""
+    asked = {f.source_id or f.id for f in db.scalars(select(ClaimFile).where(ClaimFile.id.in_(file_ids)))}
+    sent = {f.source_id or f.id for f in claim.files if f.uploaded_by == claim.farmer_id or f.source_id}
+    return (claim.policy_id, claim.crop, claim.cause, claim.damage_at, claim.description, claim.previous.code if claim.previous else None, sent) == (
+        policy_id, crop, cause, damage_at, description, previous_code or None, asked)
 
 
 def attach_copy(db: Session, file: ClaimFile, claim: Claim) -> None:
@@ -336,7 +375,7 @@ def attach_copy(db: Session, file: ClaimFile, claim: Claim) -> None:
     db.flush()
     scan = db.scalar(select(Scan).where(Scan.file_id == file.id, Scan.state == "done").order_by(Scan.finished_at.desc()).limit(1))
     if scan:
-        db.add(Scan(file_id=copy.id, claim_id=claim.id, requested_by=scan.requested_by, outline=scan.outline, state="done", progress=1.0,
+        db.add(Scan(file_id=copy.id, claim_id=claim.id, requested_by=scan.requested_by, outline=scan.outline, gsd_m=scan.gsd_m, state="done", progress=1.0,
                     flood_bps=scan.flood_bps, result=scan.result, finished_at=scan.finished_at, source_id=scan.source_id or scan.id))
 
 
@@ -381,17 +420,17 @@ def transaction_number(db: Session, claim: Claim) -> str:
     return f"TXN{dt.datetime.now(IST):%Y%m%d}{claim.number:05d}{secrets.randbelow(10_000):04d}"
 
 
-def same_again(claim: Claim, officer: User, kind: str, amount: Optional[int] = None) -> bool:
+def same_again(claim: Claim, officer: User, **decision) -> bool:
     """A double click sends the same decision twice. The second one just gets the first one's result."""
     d = claim.decision
     return (d is not None and now() - d.created_at < dt.timedelta(minutes=2)
-            and d.officer_id == officer.id and d.kind == kind and d.amount == amount)
+            and d.officer_id == officer.id and all(getattr(d, name) == value for name, value in decision.items()))
 
 
 def approve(db: Session, officer: User, code: str, amount: int, seen: Optional[str], insurer_balance: Optional[int]) -> Claim:
     claim = lock_claim(db, code)
     if claim.status != "pending":
-        if same_again(claim, officer, "approve", amount):
+        if same_again(claim, officer, kind="approve", amount=amount):
             return claim
         raise already_decided(claim)
     _check_decidable(claim, seen)
@@ -412,13 +451,13 @@ def reject(db: Session, officer: User, code: str, reason_type: str, reason_text:
         raise AppError(422, "reason_needed", "Please choose a reason.", "reason_type")
     if len(reason_text.strip()) < 5:
         raise AppError(422, "reason_needed", "Please explain the reason so the farmer understands it.", "reason_text")
+    text = reason_text.strip()
     claim = lock_claim(db, code)
     if claim.status != "pending":
-        if same_again(claim, officer, "reject"):
+        if same_again(claim, officer, kind="reject", reason_type=reason_type, reason_text=text):
             return claim
         raise already_decided(claim)
     _check_decidable(claim, seen)
-    text = reason_text.strip()
     db.add(Decision(claim_id=claim.id, officer_id=officer.id, kind="reject", reason_type=reason_type, reason_text=text,
                     reason_hash=hashes.reason_hash(claim.farmer.salt, claim.code, text)))
     return _queue_decision(db, claim, officer, "reject", reason_type=reason_type)

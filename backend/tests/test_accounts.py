@@ -124,3 +124,19 @@ def test_two_officers_are_separate():
     a, b = make_officer("A"), make_officer("B")
     a.post("/logout", 204)
     b.get("/me")
+
+
+def test_somebody_elses_wrong_passwords_do_not_lock_a_person_out(farmer, db):
+    phone = farmer.form["phone"]
+    farmer.post("/login", json={"phone": phone, "password": PASSWORD}, headers={"x-real-ip": "10.0.0.1"})
+    for n in range(20):                                                             # an attacker with many addresses
+        farmer.post("/login", 401, json={"phone": phone, "password": PASSWORD[::-1]}, headers={"x-real-ip": f"10.9.0.{n}"})
+    farmer.post("/login", 429, json={"phone": phone, "password": PASSWORD}, headers={"x-real-ip": "10.9.1.1"})
+    farmer.post("/login", json={"phone": phone, "password": PASSWORD}, headers={"x-real-ip": "10.0.0.1"})       # their own phone still works
+
+
+def test_adding_the_same_field_twice_by_accident(farmer):
+    form = {"name": "Hill field", "survey_number": "9", "crop": "cotton", "area_hectares": 0.5}
+    first = farmer.post("/plots", 201, json=form)
+    assert farmer.post("/plots", 201, json=form)["code"] == first["code"]
+    assert farmer.post("/plots", 201, json={**form, "survey_number": "10"})["code"] != first["code"]

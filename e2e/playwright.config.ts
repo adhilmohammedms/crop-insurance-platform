@@ -17,8 +17,9 @@ export default defineConfig({
   projects: [
     { name: "phone", use: phone, testIgnore: /outage|layout/ },
     { name: "desktop", use: desktop, testIgnore: /outage|layout|offline/ },
+    { name: "iphone", use: { ...devices["iPhone 15"], browserName: "webkit" }, testMatch: /journey|trouble/ },
     { name: "layout", use: desktop, testMatch: /layout/ },
     // these switch the blockchain and the flood model off, so they run alone at the end
-    { name: "outage", use: phone, testMatch: /outage/, dependencies: ["phone", "desktop", "layout"], fullyParallel: false },
+    { name: "outage", use: phone, testMatch: /outage/, dependencies: ["phone", "desktop", "iphone", "layout"], fullyParallel: false },
   ],
 });

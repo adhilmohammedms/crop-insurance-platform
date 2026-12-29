@@ -219,8 +219,10 @@ class ClaimFile(Base):
     uploaded_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
     kind: Mapped[str] = mapped_column(String(10))
     image_type: Mapped[Optional[str]] = mapped_column(String(10))
+    looks_like: Mapped[Optional[str]] = mapped_column(String(12))      # what an aerial image looks like, may differ from the choice
     path: Mapped[str] = mapped_column(String(200))                     # inside the files folder
     sha256: Mapped[str] = mapped_column(String(64), index=True)
+    shown_sha256: Mapped[Optional[str]] = mapped_column(String(64))    # of the preview and the thumbnail, which people look at
     size: Mapped[int] = mapped_column(BigInteger)
     media_type: Mapped[str] = mapped_column(String(40))
     width: Mapped[int]
@@ -249,6 +251,7 @@ class Scan(Base):
     claim_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("claims.id"), index=True)
     file_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("claim_files.id"), index=True)
     outline: Mapped[Optional[list[Any]]]                               # field outline, 0..1 image coordinates
+    gsd_m: Mapped[Optional[float]] = mapped_column(Float)              # metres per pixel, if the officer knows it
     requested_by: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     state: Mapped[str] = mapped_column(String(10), default="queued")
     progress: Mapped[float] = mapped_column(Float, default=0.0)
@@ -338,13 +341,19 @@ class ChainJob(Base):
 
 
 class ChainDeployment(Base):
-    """Where the contracts live. One row: the genesis hash ties it to this chain."""
+    """
+    Where the contracts live. One row. A new, empty chain made from the same settings has the same
+    first block, so the block in which our first contract was created is what ties the database to one chain.
+    """
     __tablename__ = "chain_deployment"
     id: Mapped[int] = mapped_column(SmallInteger, primary_key=True)
     genesis_hash: Mapped[str] = mapped_column(String(66))
     chain_id: Mapped[int] = mapped_column(BigInteger)
     addresses: Mapped[dict[str, Any]]
     ready: Mapped[bool] = mapped_column(Boolean, default=False)
+    anchor_block: Mapped[Optional[int]] = mapped_column(BigInteger)
+    anchor_hash: Mapped[Optional[str]] = mapped_column(String(66))
+    problem: Mapped[Optional[str]] = mapped_column(String(300))        # set while chain and database do not belong together
     created_at: Mapped[dt.datetime] = created()
     __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
 

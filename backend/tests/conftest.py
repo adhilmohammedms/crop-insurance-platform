@@ -41,8 +41,9 @@ def free_port() -> int:
 
 CHAIN_PORT, MODEL_PORT = free_port(), free_port()
 os.environ.update(
+    CROP_MIN_FREE_DISK_MB="50",
     CROP_DATABASE_URL=POSTGRES.replace("postgresql://", "postgresql+psycopg://").rsplit("/", 1)[0] + "/" + DB,
-    CROP_SECRETS_DIR=str(WORK / "secrets"), CROP_DB_SECRET_DIR=str(WORK / "dbs"), CROP_CHAIN_CONFIG_DIR=str(WORK / "chain"),
+    CROP_SECRETS_DIR=str(WORK / "secrets"), CROP_API_SECRETS_DIR=str(WORK / "api-secrets"), CROP_DB_SECRET_DIR=str(WORK / "dbs"), CROP_CHAIN_CONFIG_DIR=str(WORK / "chain"),
     CROP_FILES_DIR=str(WORK / "files"), CROP_CHAIN_RPC_URL=f"http://127.0.0.1:{CHAIN_PORT}", CROP_MODEL_URL=f"http://127.0.0.1:{MODEL_PORT}",
     CROP_MAX_PHOTO_MB="2", CROP_MAX_AERIAL_MB="4", CROP_REGISTER_MAX_PER_HOUR="1000", CROP_LOGIN_MAX_FAILURES_ADDRESS="1000",
 )
@@ -200,7 +201,8 @@ class Farmer(Person):
         form = {"key": str(uuid.uuid4()), "policy_id": self.policy["id"], "crop": "paddy", "cause": "flood", "damage_at": days_back(2),
                 "description": "The river came over the bank and the field is under water."}
         form.update(over)
-        form.setdefault("files", [self.upload()["id"]])
+        if "files" not in form:
+            form["files"] = [self.upload()["id"]]
         return form
 
     def claim(self, expect=201, **over):
@@ -220,11 +222,19 @@ def farmer() -> Farmer:
     return Farmer()
 
 
+class Officer(Person):
+    def post(self, path, expect=200, **k):
+        """Like the portal, a decision says which version of the evidence was on the screen."""
+        if path.endswith(("/approve", "/reject")) and "json" in k and "seen" not in k["json"]:
+            k["json"] = {**k["json"], "seen": self.get(path.rsplit("/", 1)[0])["evidence_version"]}
+        return super().post(path, expect, **k)
+
+
 def make_officer(name="Test Officer") -> Person:
     login = "OFF-" + secrets.token_hex(4).upper()
     with session_scope() as db:
         db.add(User(role="officer", login=login, name=name, password_hash=_fast))
-    person = Person("officer")
+    person = Officer("officer")
     person.login = login
     person.post("/login", json={"officer_id": login, "password": PASSWORD})
     return person

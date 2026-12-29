@@ -63,9 +63,13 @@ def too_many(minutes: int) -> AppError:
 def guard_login(db: Session, kind: str, login: str, address: str) -> None:
     s = get_settings()
     since = now() - dt.timedelta(minutes=s.login_window_minutes)
+    # Somebody else's wrong passwords must not lock a person out, so the limit for the whole account does
+    # not count for an address from which this person has logged in before.
+    known = db.scalar(select(LoginAttempt.id).where(LoginAttempt.kind == kind, LoginAttempt.login == login,
+                                                    LoginAttempt.address == address, LoginAttempt.ok).limit(1))
     if (
         _failures(db, kind, since, login=login, address=address) >= s.login_max_failures
-        or _failures(db, kind, since, login=login) >= s.login_max_failures_account
+        or (not known and _failures(db, kind, since, login=login) >= s.login_max_failures_account)
         or _failures(db, kind, since, address=address) >= s.login_max_failures_address
     ):
         raise too_many(s.login_window_minutes)
@@ -127,6 +131,11 @@ def end_session(db: Session, role: str, request: Request, response: Response) ->
     response.delete_cookie(COOKIES[role], path="/api/" + role)
 
 
+def is_logged_in(db: Session, role: str, token: Optional[str]) -> bool:
+    return bool(token) and db.scalar(select(LoginSession.user_id).join(User, User.id == LoginSession.user_id).where(
+        LoginSession.token_hash == _digest(token), LoginSession.expires_at > now(), LoginSession.role == role, User.active.is_(True))) is not None
+
+
 def _user_for(db: Session, role: str, request: Request) -> User:
     token = request.cookies.get(COOKIES[role])
     if token:
@@ -147,6 +156,10 @@ def current_officer(request: Request, db: Session = Depends(get_db)) -> User:
 def current_farmer(request: Request, db: Session = Depends(get_db)) -> Farmer:
     user = _user_for(db, "farmer", request)
     assert user.farmer is not None
+    # The app says for whom it is working. On a shared phone somebody else may have logged in since.
+    meant = request.headers.get("x-crop-farmer")
+    if meant and meant != str(user.id):
+        raise AppError(401, "other_account", "Somebody else is logged in on this phone now. Please log in again.")
     return user.farmer
 
 

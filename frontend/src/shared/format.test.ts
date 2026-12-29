@@ -12,6 +12,10 @@ test("typed amounts become whole paise", () => {
   for (const bad of ["", "-5", "12.345", "abc", "1e5"]) expect(parseRupees(bad)).toBeNull();
   expect(groupRupees("150000")).toBe("1,50,000");
   expect(groupRupees("1,50,000.5")).toBe("1,50,000.5");
+  for (const unclear of ["1.5 lakh", "5e4", "50.000", "50000/-", "1.2.3"]) {
+    expect(groupRupees(unclear)).toBe(unclear);                      // never turned into another number
+    expect(parseRupees(unclear)).toBeNull();
+  }
 });
 test("dates are shown in Indian time", () => {
   expect(date("2026-01-02")).toBe("2 Jan 2026");
@@ -20,7 +24,10 @@ test("dates are shown in Indian time", () => {
   expect(indianNow().date).toMatch(/^\d{4}-\d\d-\d\d$/);
 });
 test("percentages", () => {
-  expect(percent(32.68)).toBe("32.7%");
+  expect(percent(32.68)).toBe("32.6%");
+  expect(percent(19.97)).toBe("19.9%");                              // the limit of 20% is not reached
+  expect(percent(0.04)).toBe("under 0.1%");
+  expect([0, 100, 0.3, 32.1].map(percent)).toEqual(["0%", "100%", "0.3%", "32.1%"]);
   expect(percent(50)).toBe("50%");
   expect(percent(4.21)).toBe("4.2%");
 });

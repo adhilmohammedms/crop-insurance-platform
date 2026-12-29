@@ -66,7 +66,7 @@ function Form({ options }: { options: Options }) {
       const { plot, ...person } = data;
       const answer = await api<{ farmer: FarmerInfo }>("/farmer/register", { body: { ...person, password, account_number: account, plot: plotBody(plot) } });
       sessionStorage.removeItem(KEY);
-      signIn(answer.farmer);
+      await signIn(answer.farmer);
     } catch (error) {
       const field = error instanceof ApiError ? error.field : undefined;
       if (!field || !(field in STEP_OF)) throw error;

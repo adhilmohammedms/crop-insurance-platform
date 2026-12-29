@@ -152,3 +152,102 @@ test("wrong passwords are limited", async ({ browser, farmer }, info) => {
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page.getByText(/Too many attempts/)).toBeVisible();
 });
+
+test("two farmers on one phone: nothing of the first is shown to or sent by the second", async ({ browser, farmer }, info) => {
+  const other = await newFarmer();
+  const { page, context } = await open(browser, farmer.api, { ...info.project.use });
+  await page.goto("/claims/new");
+  await fillClaim(page);
+  const second = await context.newPage();                                    // the first window stays open
+  await second.goto("/account");
+  await context.clearCookies();                                              // the login of the first farmer ran out
+  await second.goto("/login");
+  await second.getByLabel("Mobile number").fill(other.phone);
+  await second.getByLabel("Password", { exact: true }).fill(other.password);
+  await second.getByRole("button", { name: "Log in" }).click();
+  await expect(second.getByRole("heading", { name: `Hello, ${other.name.split(" ")[0]}` })).toBeVisible();
+  await expect(second.getByText("Finish your claim")).toHaveCount(0);
+  // the first window must not go on under the name of the second farmer
+  await expect(page.getByText("half of the field")).toHaveCount(0);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: `Hello, ${other.name.split(" ")[0]}` })).toBeVisible();
+  expect(sql(`select count(*) from claims c join farmers f on f.user_id = c.farmer_id where f.phone in ('${farmer.phone}', '${other.phone}')`)).toBe("0");
+  await other.api.dispose();
+});
+
+test("photos that the server cleaned up are sent again from the phone", async ({ browser, farmer }, info) => {
+  const { page } = await open(browser, farmer.api, { ...info.project.use });
+  await page.goto("/claims/new");
+  await fillClaim(page);
+  sql(`delete from claim_files where claim_id is null and uploaded_by = (select user_id from farmers where phone = '${farmer.phone}')`);
+  await next(page);
+  await page.getByRole("button", { name: "Send claim" }).click();
+  await expect(page.getByText("Your claim was sent.")).toBeVisible({ timeout: 45_000 });
+  await expect(main(page).getByRole("button", { name: "Open Photo 1" })).toBeVisible();
+  // and the form is empty again for the next claim
+  await page.goto("/claims/new");
+  await expect(page.getByRole("radio", { name: /River field/ })).not.toBeChecked();
+});
+
+test("the same draft in two windows: the newest one goes on", async ({ browser, farmer }, info) => {
+  const { page, context } = await open(browser, farmer.api, { ...info.project.use });
+  await page.goto("/claims/new");
+  await fillClaim(page);
+  const newer = await context.newPage();
+  await newer.goto("/claims/new");
+  await expect(heading(newer, "Picture from above")).toBeVisible();
+  await expect(page.getByText("Open in another window")).toBeVisible();
+  await page.getByRole("button", { name: "Continue here" }).click();
+  await expect(heading(page, "Picture from above")).toBeVisible();
+  await expect(newer.getByText("Open in another window")).toBeVisible();
+});
+
+test("a claim that arrived although the answer got lost is not mixed up with a later change", async ({ browser, farmer }, info) => {
+  const { page } = await open(browser, farmer.api, { ...info.project.use });
+  await page.goto("/claims/new");
+  await fillClaim(page);
+  await next(page);
+  let lost = false;
+  await page.route("**/api/farmer/claims", async (route) => {
+    if (route.request().method() !== "POST" || lost) return route.continue();
+    lost = true;
+    await route.fetch();                                                     // the server has it, the phone never hears about it
+    await route.abort();
+  });
+  await page.getByRole("button", { name: "Send claim" }).click();
+  await expect(page.getByText("Waiting for the internet.").first()).toBeVisible();
+  await page.getByRole("button", { name: "Change something" }).click();
+  await page.getByRole("button", { name: /^Change: Description/ }).click();
+  await page.getByLabel("Tell us what happened").fill("Only a small corner is under water, I was wrong.");
+  await next(page); await next(page);
+  await page.getByRole("button", { name: "Send claim" }).click();
+  await expect(page.getByText(/This claim has arrived as CLM-/)).toBeVisible({ timeout: 45_000 });
+  await page.getByRole("button", { name: /^Open CLM-/ }).click();
+  await expect(main(page).getByText("half of the field is under water")).toBeVisible();
+});
+
+test("the officer's text is still there after logging in again, and unclear amounts are never guessed", async ({ browser, farmer, officer }, info) => {
+  const code = await sendClaim(farmer);
+  await recorded(farmer, code);
+  const { page, context } = await open(browser, officer, { ...info.project.use });
+  await page.goto(`/officer/claims/${code}`);
+  const box = page.getByRole("complementary", { name: "Decision" });
+  await box.getByRole("radio", { name: "Approve" }).check();
+  for (const unclear of ["1.5 lakh", "5e4", "50.000"]) {
+    await box.getByLabel("Amount to pay").fill(unclear);
+    await box.getByRole("button", { name: "Check the payment" }).click();
+    await expect(box.getByText("Please type only the number, for example 1,50,000.")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  await box.getByRole("radio", { name: "Reject" }).check();
+  await box.getByLabel("Reason").selectOption({ index: 1 });
+  await box.getByLabel("Explain it to the farmer").fill("The photos show another field, please send new ones.");
+  const cookies = await context.cookies();
+  await context.clearCookies();
+  await box.getByRole("button", { name: "Reject this claim" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Officer login" })).toBeVisible();
+  await context.addCookies(cookies);                                         // logged in again
+  await page.goto(`/officer/claims/${code}`);
+  await expect(box.getByLabel("Explain it to the farmer")).toHaveValue("The photos show another field, please send new ones.");
+});

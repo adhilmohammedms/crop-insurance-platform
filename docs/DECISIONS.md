@@ -13,6 +13,14 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 - **Hashes with a salt.** Account numbers are short enough to guess by trying all of them, so every farmer has a secret random salt that is mixed in first.
 - **The compiled contracts are committed** (`blockchain/build/contracts.json`), so nobody needs a Solidity compiler to run the project. CI fails if they are out of date.
 
+## Verify, and what cannot be covered up
+
+- **What is compared:** status, cause, crop, damage, dates, amounts, transaction numbers, the policy and its terms, the payment, and hashes of the description, the account number, the rejection text and every picture (also the smaller version that is shown on the screen). Names and phone numbers are personal data and never go on the chain, so they are not part of it. The page says so.
+- **It always asks the chain.** It does not trust the "recorded" mark in the database, because that mark could be edited too.
+- **Evidence can only grow.** New evidence (an aerial image, another flood check) is written to the chain only if everything recorded before is still there unchanged. Otherwise the update is refused, so nobody can edit a claim and then make the edit official by adding a picture. Before a payment the claim is verified once more.
+- **Database and blockchain belong together.** The database remembers the first block with our contracts. If the chain was replaced or emptied, or an older database was restored next to a newer chain, all recording and paying stops and the officers see why. If the chain already holds a decision that a restored database forgot, that decision is adopted and nothing is paid again. Back up both together.
+- **The contracts were not changed for this.** Everything above is checked by the server, so existing installations keep their chain.
+
 ## Never paying twice
 
 - Claims and decisions are saved together with a *job* in one database transaction. A worker sends the jobs to the chain, one at a time.
@@ -37,7 +45,7 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
   Going from 8 to 2 loses 0.24 points (infrared) and 0.32 points (colour) and is four times faster. A 1024 × 1024 image takes about 7 seconds on a laptop CPU. `SCAN_VIEWS` changes it.
 - **Both models stay "Experimental".** Exporting to ONNX must not change the probabilities by more than 0.001. The colour model passes (0.00011). The infrared model just misses the limit (0.00106, same class on 99.99 % of pixels). The limit was not loosened.
 - The sealed test split was never used.
-- **Wrong image type warning** uses a simple physical rule instead of another trained model: in infrared images the second and third channels move together, in colour images the first and second do. On 900 validation tiles of each type it never warned wrongly for infrared and 0.9 % of the time for colour; it notices 97 % of infrared images sent as colour and 77 % of the reverse.
+- **Wrong image type warning** uses a simple physical rule instead of another trained model: in infrared images the second and third channels move together, in colour images the first and second do. On 900 validation tiles of each type it never warned wrongly for infrared and 0.9 % of the time for colour; it notices 97 % of infrared images sent as colour and 77 % of the reverse. The check right after an upload uses the smaller preview, which gave the same answer for 587 of 600 tiles and no wrong warning for infrared.
 - The weights and the dataset pictures are **not** in this repo: the Agriculture-Vision terms allow only non-commercial academic use and forbid posting the data. Without the weights everything else works, and flood claims go to manual assessment.
 
 ## Claims
@@ -47,6 +55,29 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 - Claims are possible until 30 days after the end of a policy, if the damage happened while it was active.
 - The flood scan starts as soon as the farmer adds an aerial image, so the result is usually there before the summary. Sending the claim does not have to wait for it.
 - The officer's confirmation carries a version of the evidence. If something new arrived in the meantime, the officer is asked to look again.
+- If the blockchain refuses a claim, a decision made before is taken back and the officer can press "Record again" once the cause is repaired.
+- **Percentages are rounded down.** 19.97 % is shown as 19.9 %, so it never looks as if a 20 % limit was reached.
+- The officer can enter the size of a pixel on the ground. Only then the flooded area is shown in hectares. It is never guessed.
+
+## Unsent claims and shared phones
+
+- The phone keeps its own copy of every picture until the claim has arrived. The server deletes pictures that nobody used for 30 days; the app then sends them again.
+- A draft belongs to one farmer. The app tells the server for whom it is sending, and the server refuses if somebody else logged in on the same phone. Saved pages are deleted when the farmer changes.
+- One draft is open in one window at a time. The newest window goes on, the older one says so.
+- If the answer to "Send" got lost and the farmer then changed something, the app says that the first version has arrived instead of silently dropping the change.
+
+## Security
+
+- The part that can be reached from the internet (the API) does not have the keys that can record, pay or sign notifications. Only the worker has them.
+- Uploads are refused before they are read if nobody is logged in, and every request has a size limit that counts the bytes really received.
+- Wrong passwords block the address they come from. They block the whole account only for addresses from which it was never used, so nobody can lock out a farmer or an officer on purpose.
+- Notifications are sent only to the known services of Google, Mozilla, Apple and Microsoft, never to an address of somebody's choice.
+- Large pictures are opened one at a time and shrunk in strips, so a 60 megapixel image does not need more memory than the containers have.
+
+## Left out on purpose
+
+- The old project had a research page with training curves and sample pictures. The samples come from the dataset, which may not be shown on a website, so the page was not taken over. The measured numbers are in this file.
+- Storm detection (see above) and automatic payment without an officer.
 
 ## App
 

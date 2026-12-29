@@ -11,24 +11,31 @@ self.addEventListener("activate", (event) => event.waitUntil(
   caches.keys().then((names) => Promise.all(names.filter((n) => n.startsWith("shell-") && n !== SHELL).map((n) => caches.delete(n)))).then(() => self.clients.claim())));
 
 let logouts = 0;                                       // an answer that arrives after logging out must not be stored
-async function newest(request, cacheName, key = request) {
+const PATIENCE = 4000;                                 // with a very weak signal, show the saved page instead of waiting
+const keep = (answer, cacheName, before) => answer.ok && (cacheName !== DATA || before === logouts);
+/** The newest answer. If the server does not answer (in time), the last one that was saved, marked as such. */
+function newest(event, cacheName, key = event.request) {
   const before = logouts;
-  try {
-    const answer = await fetch(request);
-    if (answer.ok && (cacheName !== DATA || before === logouts)) await (await caches.open(cacheName)).put(key, answer.clone());
-    return answer;
-  } catch (error) {
+  const saved = async () => {
     const old = await caches.match(key, { cacheName });
-    if (old) return old;
-    throw error;
-  }
+    return old && new Response(old.body, { status: 200, headers: [...old.headers, ["x-crop-saved", "1"]] });
+  };
+  const fresh = fetch(event.request).then(async (answer) => {
+    if (keep(answer, cacheName, before)) await (await caches.open(cacheName)).put(key, answer.clone());
+    return answer;
+  });
+  event.waitUntil(fresh.catch(() => undefined));       // a late answer is still saved for the next time
+  return Promise.race([
+    fresh.then(async (answer) => (answer.status >= 500 && (await saved())) || answer, async (error) => { const old = await saved(); if (old) return old; throw error; }),
+    new Promise((r) => setTimeout(r, PATIENCE)).then(async () => (await saved()) || fresh),
+  ]);
 }
 async function stored(request, cacheName) {
   const old = await caches.match(request, { cacheName });
   if (old) return old;
   const before = logouts;
   const answer = await fetch(request);
-  if (answer.ok && (cacheName !== DATA || before === logouts)) {
+  if (keep(answer, cacheName, before)) {
     const cache = await caches.open(cacheName);
     await cache.put(request, answer.clone());
     if (cacheName === DATA) {
@@ -44,9 +51,9 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/officer")) return;
   const api = url.pathname.startsWith("/api/");
-  if (request.mode === "navigate" && !api) return event.respondWith(newest(request, SHELL, "/"));
+  if (request.mode === "navigate" && !api) return event.respondWith(newest(event, SHELL, "/"));
   if (url.pathname.startsWith("/assets/")) return event.respondWith(stored(request, SHELL));
-  if (READABLE.test(url.pathname)) return event.respondWith(newest(request, DATA));
+  if (READABLE.test(url.pathname)) return event.respondWith(newest(event, DATA));
   if (PICTURES.test(url.pathname)) return event.respondWith(stored(request, DATA));
 });
 
@@ -65,4 +72,4 @@ self.addEventListener("notificationclick", (event) => {
     return open ? open.focus().then((c) => c.navigate(url)) : self.clients.openWindow(url);
   }));
 });
-self.addEventListener("message", (event) => { if (event.data === "forget") { logouts++; event.waitUntil(caches.delete(DATA)); } });
+self.addEventListener("message", (event) => { if (event.data === "forget") { logouts++; event.waitUntil(caches.delete(DATA).then(() => event.ports[0]?.postMessage("done"))); } });

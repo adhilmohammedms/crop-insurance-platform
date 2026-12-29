@@ -7,7 +7,8 @@ import { Button, Notice, Select, TextInput, Tiles } from "../../shared/ui";
 export type PlotDraft = { name: string; survey_number: string; crop: string; area: string; unit: "acre" | "hectare"; latitude: number | null; longitude: number | null };
 export const emptyPlot: PlotDraft = { name: "", survey_number: "", crop: "", area: "", unit: "acre", latitude: null, longitude: null };
 export const areaHectares = (p: PlotDraft) => {
-  const n = parseFloat(p.area.replace(",", "."));
+  const text = p.area.trim();
+  const n = Number(/^\d{1,3}(,\d{2,3})*,\d{3}(\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text.replace(",", "."));     // "1,200" or "1,5"
   return Number.isFinite(n) ? Math.round((p.unit === "acre" ? n / 2.47105 : n) * 100) / 100 : 0;
 };
 export const plotBody = (p: PlotDraft) => ({ name: p.name, survey_number: p.survey_number, crop: p.crop, area_hectares: areaHectares(p), latitude: p.latitude, longitude: p.longitude });
@@ -19,7 +20,7 @@ export function checkPlot(p: PlotDraft): Errors {
     name: p.name.trim() ? undefined : "Please give the field a name, for example “River field”.",
     survey_number: p.survey_number.trim() ? undefined : "Please enter the survey number from your land papers.",
     crop: p.crop ? undefined : "Please choose the crop.",
-    area_hectares: area >= 0.01 && area <= 100 ? undefined : "Please enter the size of the field.",
+    area_hectares: area > 100 ? "A field can have at most 100 hectares (247 acres)." : area >= 0.01 ? undefined : "Please enter the size of the field, for example 2.5.",
   };
 }
 

@@ -183,14 +183,14 @@ function ClaimTable({ claims }: { claims: OfficerRow[] }) {
   return (
     <div className="table-box"><div className="card table-card">
       <table className="table">
-        <thead><tr><th>Claim</th><th>Farmer</th><th>Damage</th><th>Flood check</th><th>Evidence</th><th>Sent</th><th>Status</th></tr></thead>
+        <thead><tr><th>Claim</th><th>Farmer</th><th>Damage</th><th>Flood check<br /><span className="small muted" style={{ fontWeight: 400 }}>experimental</span></th><th>Evidence</th><th>Sent</th><th>Status</th></tr></thead>
         <tbody>
           {claims.map((c) => (
             <tr key={c.code} {...row(`/claims/${c.code}`)}>
               <td className="lead" data-label="Claim"><span><Link to={`/claims/${c.code}`}><strong className="num code">{c.code}</strong></Link><br /><span className="small muted">{c.product_name}</span></span></td>
               <td data-label="Farmer"><span>{c.farmer_name}<br /><span className="small muted">{c.village}</span></span></td>
               <td data-label="Damage"><span>{c.cause_name}<br /><span className="small muted">{c.crop_name}, {date(c.damage_at)}</span></span></td>
-              <td data-label="Flood check">{c.damage_percent != null ? <span><strong>{percent(c.damage_percent)}</strong><br /><span className="small muted">{c.damage_percent >= c.trigger_percent ? "above" : "below"} {c.trigger_percent}%</span></span> : c.scan ? <span className="muted">Running or not clear</span> : <span className="muted">Manual</span>}</td>
+              <td data-label="Flood check (experimental)">{c.damage_percent != null ? <span><strong>{percent(c.damage_percent)}</strong><br /><span className="small muted">{c.damage_percent >= c.trigger_percent ? `${c.trigger_percent}% limit reached` : `below ${c.trigger_percent}% limit`}{c.test_model && <><br />test model</>}</span></span> : <span className="muted">{c.checking ? "Running" : "Manual"}</span>}</td>
               <td data-label="Evidence"><span>{plural(c.photos, "photo")}{c.warnings > 0 && <><br /><span className="small" style={{ color: "var(--wait)", fontWeight: 600 }}><TriangleAlert size={15} aria-hidden style={{ display: "inline", verticalAlign: "-2px" }} /> {plural(c.warnings, "warning")}</span></>}</span></td>
               <td data-label="Sent" className="keep">{ago(c.submitted_at)}</td>
               <td data-label="Status"><span><StatusBadge status={c.status} />{c.amount != null && <><br /><strong className="num">{money(c.amount)}</strong></>}</span></td>

@@ -5,7 +5,7 @@ Small tools for the system admin.
     docker compose exec api python -m app.cli reset-password officer OFF-002
     docker compose exec api python -m app.cli disable officer OFF-002
     docker compose exec api python -m app.cli demo-logins
-    docker compose exec api python -m app.cli top-up 1000000      (test rupees for the insurer)
+    docker compose exec worker python -m app.cli top-up 1000000      (test rupees for the insurer)
 """
 
 from __future__ import annotations
@@ -81,6 +81,8 @@ def main() -> None:
     if args.command == "top-up":
         from .services.chain import get_chain
         chain = get_chain()
+        if "admin" not in chain.keys:
+            sys.exit("Only the worker has the key for this: docker compose exec worker python -m app.cli top-up <rupees>")
         with session_scope() as db:
             if args.rupees <= 0 or not chain.attach(db):
                 sys.exit("The blockchain is not ready, or the amount is wrong.")

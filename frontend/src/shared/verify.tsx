@@ -14,7 +14,7 @@ export function VerifyPanel({ area, code }: { area: "farmer" | "officer"; code: 
   return (
     <section className="card stack" aria-labelledby="verify-title">
       <h2 id="verify-title" style={{ fontSize: "var(--t-lg)" }}>Is this record still original?</h2>
-      <p className="small muted">Compares every value in our database, and every photo, with the copy on the blockchain that nobody can change.</p>
+      <p className="small muted">Compares this claim, its pictures, the policy, the decision and the payment with what was written on the blockchain. Names and phone numbers are private and never written there, so they are not part of this check.</p>
       <div><Button look="secondary" icon={ShieldCheck} busy={check.busy} onClick={() => check.start()}>{result ? "Verify again" : "Verify"}</Button></div>
       {!!check.error && <Notice look="bad" live>{message(check.error)}</Notice>}
       {result && (

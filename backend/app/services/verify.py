@@ -9,95 +9,148 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import hashes
-from ..catalog import CAUSES, CROPS, REASONS, rupees
+from ..catalog import CAUSES, CROPS, PRODUCTS, REASONS, rupees
 from ..config import IST
-from ..models import BankTransaction, Claim
-from . import files as file_store
+from ..models import BankTransaction, ChainJob, Claim
 from .chain import Chain
-from .claims import iso, latest_scan, policy_end, policy_start, scan_summary
+from .claims import policy_end, policy_start
+from .evidence import Evidence
+
+PRODUCT_NAMES = {p["code"]: p["name"] for p in PRODUCTS}
 
 
 def _moment(value: Optional[int]) -> str:
     return dt.datetime.fromtimestamp(value, IST).strftime("%d %b %Y, %I:%M %p") if value else "–"
 
 
-def _short(value: str) -> str:
-    return value[:10] + "…" + value[-6:] if len(value) > 20 else value
+def _short(value: Optional[str]) -> str:
+    return "none" if not value else value[:10] + "…" + value[-6:] if len(value) > 20 else value
 
 
-def verify_claim(db: Session, claim: Claim, chain: Chain) -> dict[str, Any]:
+def _unix(moment: Optional[dt.datetime]) -> Optional[int]:
+    return int(moment.timestamp()) if moment else None
+
+
+def _rupees(value: Optional[int]) -> str:
+    return "none" if value is None else rupees(value)
+
+
+def _percent(value: Optional[int]) -> str:
+    return "Manual assessment" if value is None else f"{value / 100:.2f}%"
+
+
+def _named(names: dict[str, str]):
+    return lambda code: names.get(code, str(code))
+
+
+def answer(state: str, message: str, rows: Optional[list] = None) -> dict[str, Any]:
+    rows = rows or []
+    return {"state": state, "message": message, "rows": rows, "changed": [r["label"] for r in rows if not r["same"]],
+            "checked_at": dt.datetime.now(IST).isoformat(timespec="seconds")}
+
+
+def verify_claim(db: Session, claim: Claim, chain: Chain, for_farmer: bool = False) -> dict[str, Any]:
     """
-    Every value is recalculated now: fingerprints from the texts in the database and from the bytes of
-    the stored photos. So a changed row, a swapped photo or an edited amount all show up.
+    The blockchain is always asked, whatever the database says about the state of the claim. Every
+    fingerprint is worked out again, from the rows as they are now and from the bytes of the stored
+    pictures. "Waiting" is only accepted if there really is open work for this claim.
     """
-    if claim.chain_state != "recorded":
-        return {"state": "waiting", "rows": [], "message": "This claim is not on the blockchain yet."}
+    open_jobs = set(db.scalars(select(ChainJob.kind).where(ChainJob.claim_id == claim.id, ChainJob.state == "waiting")))
     record = chain.read_claim(claim.code)
     policy = chain.read_policy(claim.policy.code)
+
+    if record is None:
+        if claim.chain_state == "waiting" and "claim" in open_jobs:
+            return answer("waiting", "This claim is not on the blockchain yet.")
+        if claim.chain_state == "failed":
+            return answer("waiting", "The blockchain did not accept this claim, so there is nothing to compare yet.")
+        return answer("changed", "The database says this claim was recorded, but the blockchain has no record of it.")
+    if policy is None:
+        return answer("changed", "The blockchain has no record of the policy of this claim.")
+    if claim.chain_state != "recorded" and "claim" in open_jobs:
+        return answer("waiting", "This claim is being recorded right now. Please try again in a moment.")
+
     rows: list[dict[str, Any]] = []
 
     def row(label: str, database: Any, on_chain: Any, show=str) -> None:
         rows.append({"label": label, "database": show(database), "blockchain": show(on_chain), "same": database == on_chain})
 
-    if record is None or policy is None:
-        return {"state": "changed", "rows": [], "message": "The blockchain has no record of this claim or its policy."}
+    def transaction(label: str, tx: Optional[str], contract: str, event: str) -> None:
+        good = chain.transaction_did(tx, contract, event, claim.code)
+        rows.append({"label": label, "database": _short(tx), "blockchain": _short(tx) if good else "another transaction", "same": good})
 
-    salt = claim.farmer.salt
+    # ---- the claim itself
+    if claim.chain_state != "recorded":
+        row("Recorded on the blockchain", "no", "yes")
     row("Claim ID", claim.code, record["claim_id"])
     row("Policy ID", claim.policy.code, record["policy_id"])
     row("Field ID", claim.plot.code, record["field_id"])
-    row("Crop", claim.crop, record["crop"], lambda v: CROPS.get(v, v))
-    row("Cause", claim.cause, record["cause"], lambda v: CAUSES.get(v, v))
-    row("Date of damage", int(claim.damage_at.timestamp()), record["damage_at"], _moment)
+    row("Crop", claim.crop, record["crop"], _named(CROPS))
+    row("Cause", claim.cause, record["cause"], _named(CAUSES))
+    row("Date of damage", _unix(claim.damage_at), record["damage_at"], _moment)
     row("Day of damage", claim.damage_date.strftime("%Y%m%d"), str(record["damage_day"]))
-    row("Damage", claim.damage_bps, record["damage_bps"], lambda v: "Manual assessment" if v is None else f"{v / 100:.2f}%")
+    row("Earlier claim", claim.previous.code if claim.previous else "", record["previous_claim_id"], lambda v: v or "none")
+    row("Bank account", hashes.account_hash(claim.farmer.salt, claim.account_name, claim.account_number, claim.bank_code), record["account_hash"], _short)
 
-    fingerprints, missing = [], 0
-    for file in claim.files:
-        path = file_store.absolute(file.path)
-        if path.is_file():
-            fingerprints.append((file.kind, hashes.sha256_file(path)))
-        else:
-            missing += 1
-            fingerprints.append((file.kind, "missing"))
-    row(f"Photos ({len(claim.files)})" + (f", {missing} missing" if missing else ""), hashes.photos_hash(fingerprints), record["photos_hash"], _short)
-    row("Bank account", hashes.account_hash(salt, claim.account_name, claim.account_number, claim.bank_code), record["account_hash"], _short)
-    scan = latest_scan(claim) if claim.cause == "flood" else None
-    summary = scan_summary(scan)
-    if scan and summary:
-        mask = file_store.absolute(file_store.scan_dir(scan.source_id or scan.id) + "/mask.png")
-        summary["map"] = hashes.sha256_file(mask) if mask.is_file() else "missing"
-    row("Description and flood map", hashes.details_hash(salt, claim.description, iso(claim.damage_at), summary), record["details_hash"], _short)
-    row("Earlier claim", claim.previous.code if claim.previous else "", record["previous_claim_id"], lambda v: v or "None")
-    decided = claim.status if claim.status in ("approved", "rejected") else "pending"
-    if not (claim.status == "processing" and record["state"] != "pending"):      # just being recorded
-        row("Status", decided, record["state"], str.capitalize)
+    # ---- the evidence. While new evidence is on its way, the blockchain still holds the version before it.
+    evidence = Evidence(claim, from_disk=True)
+    match = evidence.match(record)
+    on_its_way = "evidence" in open_jobs
+    fine = lambda version: version == 0 or (version is not None and on_its_way)  # noqa: E731
+    pictures = f"Photos and images ({len(evidence.files)})" + (f", {evidence.missing} missing" if evidence.missing else "")
+    for label, version, now_, then in (
+        (pictures, match.photos, evidence.photos_hash(), record["photos_hash"]),
+        ("Description, time of sending and flood map", match.details, evidence.details_hash(), record["details_hash"]),
+    ):
+        rows.append({"label": label, "database": _short(now_), "blockchain": _short(then) + (" (new evidence is being added)" if version else ""),
+                     "same": fine(version)})
+    row("Damage", claim.damage_bps, evidence.damage_bps if on_its_way and match.known and record["damage_bps"] == match.damage_bps else record["damage_bps"], _percent)
+    if claim.chain_state == "recorded":
+        transaction("Transaction of the claim", claim.chain_tx, "ClaimManager", "ClaimRecorded")
+        row("Recorded on", _unix(claim.chain_at), record["submitted_at"], _moment)
 
-    d = claim.decision
-    if record["state"] == "approved" and claim.status != "processing":
-        bank = db.scalar(select(BankTransaction).where(BankTransaction.claim_id == claim.id))
-        row("Approved amount", d.amount if d else None, record["amount"], lambda v: rupees(v) if v is not None else "None")
-        row("Bank transaction amount", bank.amount if bank else None, record["amount"], lambda v: rupees(v) if v is not None else "None")
-        row("Test rupees paid", chain.paid_for_claim(claim.code), record["amount"], rupees)
-        row("Transaction number", d.transaction_number if d else "None", record["transaction_number"])
-        row("Paid to account", hashes.account_hash(salt, bank.to_name, bank.to_account, bank.to_bank_code) if bank else "None", record["account_hash"], _short)
-        row("Transaction date", int(d.chain_at.timestamp()) if d and d.chain_at else None, record["decided_at"], _moment)
-        row("Decided by", d.officer.login if d else "None", record["officer"])
-    elif record["state"] == "rejected" and claim.status != "processing":
-        row("Reason type", d.reason_type if d else None, record["reason_type"], lambda v: REASONS.get(v, str(v)))
-        row("Full reason text", hashes.reason_hash(salt, claim.code, d.reason_text) if d and d.reason_text else "None", record["reason_hash"], _short)
-        row("Date of decision", int(d.chain_at.timestamp()) if d and d.chain_at else None, record["decided_at"], _moment)
-        row("Decided by", d.officer.login if d else "None", record["officer"])
+    # ---- the decision and the payment
+    d, state = claim.decision, record["state"]
+    being_decided = claim.status == "processing" and bool({"approve", "reject"} & open_jobs)
+    if not being_decided:
+        row("Status", claim.status, state, str.capitalize)
+    elif state == "pending":
+        row("Status", "pending", state, str.capitalize)
+    if state != "pending":
+        row("Decided by", d.officer.login if d else "none", record["officer"])
+        if for_farmer:                                    # the officer's login name is not the farmer's business
+            rows[-1] |= {"database": "Insurance officer" if rows[-1]["same"] else "someone else", "blockchain": "Insurance officer"}
+    if state == "approved":
+        row("Approved amount", d.amount if d else None, record["amount"], _rupees)
+        row("Test rupees paid", chain.paid_for_claim(claim.code), record["amount"], _rupees)
+        row("Transaction number", d.transaction_number if d else "none", record["transaction_number"])
+        if not being_decided:
+            bank = db.scalar(select(BankTransaction).where(BankTransaction.claim_id == claim.id))
+            row("Bank: amount", bank.amount if bank else None, record["amount"], _rupees)
+            row("Bank: transaction number", bank.transaction_number if bank else "none", record["transaction_number"])
+            row("Bank: date", _unix(bank.at) if bank else None, record["decided_at"], _moment)
+            row("Bank: paid to account", hashes.account_hash(claim.farmer.salt, bank.to_name, bank.to_account, bank.to_bank_code) if bank else "none",
+                record["account_hash"], _short)
+            transaction("Transaction of the payment", d.chain_tx if d and bank and d.chain_tx == bank.chain_tx else None, "ClaimManager", "ClaimApproved")
+    elif state == "rejected":
+        row("Reason", d.reason_type if d else None, record["reason_type"], _named(REASONS))
+        row("Full text of the reason", hashes.reason_hash(claim.farmer.salt, claim.code, d.reason_text) if d and d.reason_text else "none", record["reason_hash"], _short)
+        if not being_decided:
+            transaction("Transaction of the decision", d.chain_tx if d else None, "ClaimManager", "ClaimRejected")
+    if state != "pending" and not being_decided:
+        row("Date of the decision", _unix(d.chain_at) if d else None, record["decided_at"], _moment)
 
-    row("Policy: amount covered", claim.policy.sum_insured, policy["sum_insured"], rupees)
-    row("Policy: first day", int(policy_start(claim.policy).timestamp()), policy["start"], _moment)
-    row("Policy: last day", int(policy_end(claim.policy).timestamp()), policy["end"], _moment)
+    # ---- the policy
+    p = claim.policy
+    row("Policy: type", p.product_code, policy["product"], _named(PRODUCT_NAMES))
+    row("Policy: field", p.plot.code, policy["field_id"])
+    row("Policy: amount covered", p.sum_insured, policy["sum_insured"], _rupees)
+    row("Policy: pays from", p.trigger_bps, policy["trigger_bps"], _percent)
+    row("Policy: first day", _unix(policy_start(p)), policy["start"], _moment)
+    row("Policy: last day", _unix(policy_end(p)), policy["end"], _moment)
     row("Policy: farmer's test-rupee account", claim.farmer.wallet.lower(), policy["farmer"].lower(), _short)
 
-    changed = [r["label"] for r in rows if not r["same"]]
-    return {
-        "state": "changed" if changed else "matches", "rows": rows, "changed": changed,
-        "message": f"{len(changed)} of {len(rows)} values were changed after they were recorded." if changed
-        else f"All {len(rows)} values are exactly as recorded.",
-        "checked_at": dt.datetime.now(IST).isoformat(timespec="seconds"),
-    }
+    changed = sum(not r["same"] for r in rows)
+    if changed:
+        return answer("changed", f"{changed} of {len(rows)} values {'does' if changed == 1 else 'do'} not match the blockchain.", rows)
+    return answer("matches", f"All {len(rows)} values are exactly as recorded.", rows)

@@ -104,6 +104,19 @@ def test_disk_backed_run_gives_the_same_result(seg, tmp_path, monkeypatch):
     assert (first.flood_pixels, first.crop_pixels) == (second.flood_pixels, second.crop_pixels)
 
 
+def test_specks_are_found_in_bands_exactly_like_in_the_whole_image():
+    rng = np.random.default_rng(5)
+    for density in (0.15, 0.3, 0.45):
+        binary = rng.random((400, 300)) < density
+        whole = F.small_component_mask(binary, 11, rows=10_000)
+        assert whole.any() and not whole.all()
+        for rows in (1, 7, 64):
+            assert np.array_equal(F.small_component_mask(binary, 11, rows=rows), whole), (density, rows)
+    column = np.zeros((400, 5), bool)
+    column[20:300, 2] = True                                                  # one long line is not a speck, wherever it is cut
+    assert not F.small_component_mask(column, 11, rows=16).any()
+
+
 def test_outline_rules():
     assert parse_boundary(None) is None
     for bad in ("nonsense", [[0, 0], [1, 1]], [[0, 0], [2, 0], [1, 1]], [[0, 0], [0, 0], [0, 0]]):
@@ -137,6 +150,8 @@ def test_server_streams_progress_and_stays_inside_the_files_folder():
     result = events[-1]["result"]
     assert result["flood_percentage"] == pytest.approx(50, abs=0.2) and result["model"]["test_model"] is True
     assert (WORK / "files" / "scan1" / "flood.jpg").is_file()
+    entered = json.loads(client.post("/scan", json={**body, "gsd_m": 0.1}).text.splitlines()[-1])["result"]
+    assert entered["ground_resolution"]["source"] == "entered" and entered["ground_resolution"]["gsd_m"] == 0.1
     assert client.post("/scan", json={**body, "image": "../../secret"}).status_code == 400
     assert client.post("/scan", json={**body, "image": "missing.png"}).status_code == 404
     (WORK / "files" / "broken.png").write_bytes(b"not an image")

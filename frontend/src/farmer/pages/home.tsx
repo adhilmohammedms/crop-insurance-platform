@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, FilePenLine, MapPin, Megaphone, Plus, Sprout } from "lucide-react";
+import { ArrowRight, CircleAlert, FilePenLine, MapPin, Megaphone, Plus, Sprout } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { api, ApiError } from "../../shared/api";
@@ -9,7 +9,7 @@ import { useSession } from "../../shared/session";
 import type { FarmerInfo, Home, Options, Plot, Policy } from "../../shared/types";
 import { Button, ChainBadge, Empty, LinkButton, Load, message, Notice, PageHead, Select, Skeleton, StatusBadge, useAction, usePageTitle, useToast } from "../../shared/ui";
 import { useClaims, useHome, useOptions } from "../data";
-import { DraftKeeper, type Draft } from "../drafts";
+import { DraftKeeper, watchDrafts, type Draft } from "../drafts";
 import { CauseChips, checkPlot, emptyPlot, PlotFields, plotBody, ProductTiles, type Errors } from "./plot-fields";
 
 export function HomePage() {
@@ -39,14 +39,24 @@ export function HomePage() {
 function Unfinished() {
   const { user } = useSession<FarmerInfo>();
   const [drafts, setDrafts] = useState<Draft[]>([]);
-  useEffect(() => { void DraftKeeper.all(user!.id).then(setDrafts); }, [user]);
-  return drafts.map((d) => (
-    <Link key={d.slot} to={d.previous_code ? `/claims/${d.previous_code}/correct` : "/claims/new"} className="card card-link row nowrap" style={{ background: "var(--marigold-100)", borderColor: "#ecd08c" }}>
-      <FilePenLine size={26} aria-hidden />
-      <span className="grow"><strong>{d.send ? "A claim is waiting to be sent" : d.previous_code ? `Finish correcting ${d.previous_code}` : "Finish your claim"}</strong><br /><span className="small">Saved on this phone {ago(new Date(d.updated).toISOString())}</span></span>
-      <ArrowRight aria-hidden />
-    </Link>
-  ));
+  useEffect(() => {
+    const load = () => void DraftKeeper.all(user!.id).then(setDrafts);
+    load();
+    return watchDrafts(load);
+  }, [user]);
+  return drafts.map((d) => {
+    const refused = !d.send && d.problem;
+    return (
+      <Link key={d.slot} to={d.previous_code ? `/claims/${d.previous_code}/correct` : "/claims/new"} className={`card card-link row nowrap unfinished ${refused ? "refused" : ""}`}>
+        {refused ? <CircleAlert size={26} aria-hidden color="var(--bad)" /> : <FilePenLine size={26} aria-hidden />}
+        <span className="grow">
+          <strong>{refused ? "Your claim was not sent" : d.send ? "A claim is waiting to be sent" : d.previous_code ? `Finish correcting ${d.previous_code}` : "Finish your claim"}</strong><br />
+          <span className="small">{refused ? refused.message : `Saved on this phone ${ago(new Date(d.updated).toISOString())}`}</span>
+        </span>
+        <ArrowRight aria-hidden />
+      </Link>
+    );
+  });
 }
 
 function Body({ home }: { home: Home }) {
@@ -138,8 +148,8 @@ export function PolicyPage() {
     <Load query={home}>
       {(h) => {
         const p = h.policies.find((x) => x.id === id);
-        if (!p || !options.data) return p ? <Skeleton count={3} /> : <Empty title="Policy not found" action={<LinkButton to="/">Go to home</LinkButton>} />;
-        return (
+        if (!p) return <Empty title="Policy not found" action={<LinkButton to="/">Go to home</LinkButton>} />;
+        return <Load query={options}>{(o) => (
           <>
             <PageHead title={p.product.name} back="/" sub={`${p.plot.name}, ${p.code}`}><PolicyState policy={p} /></PageHead>
             <div className="two-col">
@@ -150,13 +160,13 @@ export function PolicyPage() {
                   <ParcelMeter share={p.remaining / p.sum_insured} label={`${money(p.remaining)} of ${money(p.sum_insured)} still available`} />
                   <p className="small muted">The insurance officer decides the amount for each claim. A payment is usually considered when at least {p.trigger_percent}% of the field is damaged.</p>
                 </section>
-                <section className="card stack"><h2>What is covered</h2><CauseChips product={p.product} options={options.data} /><p className="muted">{p.product.summary}</p></section>
+                <section className="card stack"><h2>What is covered</h2><CauseChips product={p.product} options={o} /><p className="muted">{p.product.summary}</p></section>
               </div>
               <section className="card">
                 <dl className="lines">
                   <div><dt>Policy ID</dt><dd className="num">{p.code}</dd></div>
                   <div><dt>Field</dt><dd>{p.plot.name}</dd></div>
-                  <div><dt>Crop</dt><dd>{options.data.crops[p.plot.crop]}</dd></div>
+                  <div><dt>Crop</dt><dd>{o.crops[p.plot.crop]}</dd></div>
                   <div><dt>Size</dt><dd>{hectares(p.plot.area_hectares)}</dd></div>
                   <div><dt>First day</dt><dd>{date(p.start_date)}</dd></div>
                   <div><dt>Last day</dt><dd>{date(p.end_date)}</dd></div>
@@ -166,7 +176,7 @@ export function PolicyPage() {
               </section>
             </div>
           </>
-        );
+        )}</Load>;
       }}
     </Load>
   );

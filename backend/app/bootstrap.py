@@ -10,6 +10,7 @@ already exist are left alone, so running it again is safe.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import secrets
@@ -22,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from eth_account import Account
 
 SECRETS = Path(os.environ.get("CROP_SECRETS_DIR", "/run/crop/secrets"))
+API_SECRETS = Path(os.environ.get("CROP_API_SECRETS_DIR", "/run/crop/api-secrets"))
 DB_SECRET = Path(os.environ.get("CROP_DB_SECRET_DIR", "/run/crop/db-secret"))
 CHAIN_CONFIG = Path(os.environ.get("CROP_CHAIN_CONFIG_DIR", "/run/crop/chain-config"))
 FILES = Path(os.environ.get("CROP_FILES_DIR", "/data/files"))
@@ -69,6 +71,12 @@ def vapid_key() -> str:
     return key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ).decode()
+
+
+def vapid_public(private_pem: bytes) -> str:
+    key = serialization.load_pem_private_key(private_pem, None).public_key()
+    raw = key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
 def genesis(validator: str) -> str:
@@ -124,6 +132,16 @@ def main() -> None:
     write_once(SECRETS / "vapid_private.pem", vapid_key)
     write_once(SECRETS / "demo_passwords.json", demo_passwords)
     give_to_app(SECRETS)
+
+    # The API can be reached from outside, so it gets only what it needs: no key that can write to the
+    # blockchain and no key that can sign notifications. Those stay with the worker.
+    API_SECRETS.mkdir(parents=True, exist_ok=True)
+    seed = json.loads((SECRETS / "chain_keys.json").read_text(encoding="utf-8"))["farmer_seed"]
+    write_once(API_SECRETS / "farmer_seed.json", lambda: json.dumps({"farmer_seed": seed}))
+    write_once(API_SECRETS / "vapid_public.txt", lambda: vapid_public((SECRETS / "vapid_private.pem").read_bytes()))
+    for name in ("db_password", "demo_passwords.json"):
+        write_once(API_SECRETS / name, lambda name=name: (SECRETS / name).read_text(encoding="utf-8"))
+    give_to_app(API_SECRETS)
 
     # the database container only gets its own password
     DB_SECRET.mkdir(parents=True, exist_ok=True)

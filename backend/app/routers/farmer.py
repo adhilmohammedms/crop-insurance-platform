@@ -16,12 +16,12 @@ from ..catalog import STATES
 from ..config import get_settings
 from ..db import get_db
 from ..errors import AppError, not_found
-from ..models import Claim, ClaimFile, Farmer, Plot, Policy, Product, PushSubscription, Scan, User
+from ..models import ChainDeployment, Claim, ClaimFile, Farmer, Plot, Policy, Product, PushSubscription, Scan, User
 from ..security import current_farmer
 from ..services import claims as rules
 from ..services import files as store
 from ..services import push
-from ..services.chain import ChainDown, farmer_wallet, get_chain
+from ..services.chain import ChainDown, ChainMismatch, farmer_wallet, get_chain
 from ..services.verify import verify_claim
 from .shared import as_utc, mark_read, notification_list, save_upload, send_file, send_scan_image
 
@@ -117,7 +117,12 @@ def plot_values(form: schemas.PlotForm, farmer: Farmer) -> dict:
 def add_plot(form: schemas.PlotForm, farmer: Farmer = Depends(current_farmer), db: Session = Depends(get_db)) -> dict:
     if len(farmer.plots) >= 50:
         raise AppError(422, "too_many_plots", "You can add at most 50 fields.")
-    plot = rules.add_plot(db, farmer, **plot_values(form, farmer))
+    db.execute(select(Farmer.user_id).where(Farmer.user_id == farmer.user_id).with_for_update())
+    values = plot_values(form, farmer)
+    # the same field again within a few minutes: a second tap, or the first answer got lost on the way
+    plot = db.scalar(select(Plot).where(Plot.farmer_id == farmer.user_id, Plot.created_at > security.now() - dt.timedelta(minutes=10),
+                                        *(getattr(Plot, k).is_(None) if v is None else getattr(Plot, k) == v for k, v in values.items())))
+    plot = plot or rules.add_plot(db, farmer, **values)
     db.commit()
     return views.plot(plot)
 
@@ -155,10 +160,8 @@ def own_scan(db: Session, farmer: Farmer, scan_id: uuid.UUID) -> Scan:
 @router.post("/files", status_code=201)
 def upload(file: UploadFile = File(), kind: str = Form(), image_type: Optional[str] = Form(None), client_key: Optional[uuid.UUID] = Form(None),
            farmer: Farmer = Depends(current_farmer), db: Session = Depends(get_db)) -> dict:
-    waiting = db.scalar(select(func.count()).select_from(ClaimFile).where(ClaimFile.uploaded_by == farmer.user_id, ClaimFile.claim_id.is_(None)))
-    if (waiting or 0) >= get_settings().max_open_uploads:
-        raise AppError(429, "too_many_files", "You have too many unsent photos. Please send or remove some first.")
     user_id = farmer.user_id
+    store.check_space(db, user_id)
     row = save_upload(db, file, kind, image_type, user_id, client_key)
     try:
         db.commit()
@@ -178,10 +181,7 @@ def remove_file(file_id: uuid.UUID, farmer: Farmer = Depends(current_farmer), db
         return Response(status_code=204)
     if file.claim_id:
         raise AppError(409, "file_in_claim", "This picture belongs to a claim that was already sent.")
-    db.execute(delete(Scan).where(Scan.file_id == file.id))
-    db.delete(file)
-    db.commit()
-    store.remove_from_disk(file)
+    store.delete_file(db, file)
     return Response(status_code=204)
 
 
@@ -243,17 +243,24 @@ def get_claim(code: str, farmer: Farmer = Depends(current_farmer), db: Session =
 
 @router.get("/claims/{code}/verify")
 def verify(code: str, farmer: Farmer = Depends(current_farmer), db: Session = Depends(get_db)) -> dict:
-    return run_verify(db, own_claim(db, farmer, code))
+    return run_verify(db, own_claim(db, farmer, code), for_farmer=True)
 
 
-def run_verify(db: Session, claim: Claim) -> dict:
+def run_verify(db: Session, claim: Claim, for_farmer: bool = False) -> dict:
     chain = get_chain()
     try:
         if not chain.attach(db):
             raise ChainDown("not deployed yet")
-        return verify_claim(db, claim, chain)
+        chain.check_same(db, db.get(ChainDeployment, 1))
+        return verify_claim(db, claim, chain, for_farmer)
+    except ChainMismatch as exc:
+        raise mismatch(exc) from exc
     except ChainDown as exc:
         raise AppError(503, "chain_down", "The blockchain cannot be reached right now. Please try again in a moment.") from exc
+
+
+def mismatch(exc: ChainMismatch) -> AppError:
+    return AppError(503, "chain_mismatch", f"Nothing can be compared or recorded right now. {exc}")
 
 
 # ---------------------------------------------------------------- notifications
@@ -277,8 +284,14 @@ def push_key(farmer: Farmer = Depends(current_farmer)) -> dict:
 def subscribe(form: schemas.PushForm, farmer: Farmer = Depends(current_farmer), db: Session = Depends(get_db)) -> Response:
     if not {"p256dh", "auth"} <= form.keys.keys():
         raise AppError(422, "bad_subscription", "This browser sent an incomplete notification address.")
+    if not push.allowed(form.endpoint):
+        raise AppError(422, "unknown_push_service", "Notifications from this browser are not supported. Please use Chrome, Edge, Firefox or Safari.")
     db.execute(delete(PushSubscription).where(PushSubscription.endpoint == form.endpoint))   # the phone may have changed hands
     db.add(PushSubscription(user_id=farmer.user_id, endpoint=form.endpoint, keys=form.keys))
+    db.flush()
+    devices = db.scalars(select(PushSubscription).where(PushSubscription.user_id == farmer.user_id).order_by(PushSubscription.created_at.desc())).all()
+    for old in devices[get_settings().max_push_devices:]:
+        db.delete(old)
     db.commit()
     return Response(status_code=204)
 

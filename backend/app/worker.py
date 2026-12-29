@@ -31,13 +31,15 @@ from .catalog import rupees
 from .config import MANUAL_BPS, get_settings
 from .db import engine, session_scope
 from .models import (
-    BankTransaction, ChainJob, Claim, ClaimFile, Decision, LoginAttempt, LoginSession, Notification, Policy, Scan, User,
+    BankTransaction, ChainDeployment, ChainJob, Claim, ClaimFile, Decision, LoginAttempt, LoginSession, Notification, Policy, Scan, User,
 )
 from .security import now
 from .services import files as file_store
 from .services import push
-from .services.chain import ChainDown, ChainRefused, Receipt, Sent, get_chain
+from .services.chain import ChainDown, ChainMismatch, ChainRefused, Receipt, Sent, get_chain
 from .services.claims import audit, evidence_changed, notify, policy_end, policy_start
+from .services.evidence import Evidence, scan_files
+from .services.verify import verify_claim
 
 log = logging.getLogger("worker")
 stopping = threading.Event()
@@ -99,26 +101,66 @@ class Work:
         return functions.rejectClaim(c.code, d.reason_type, d.reason_hash, d.officer.login)
 
     def already_done(self) -> Optional[Receipt]:
-        """Is the result on the chain already? Then find the transaction that did it."""
+        """
+        Is the result on the chain already? Then find the transaction that did it. A record that only has
+        the same number, but says something else, is never taken for ours.
+        """
         kind = self.job.kind
         if kind == "policy":
-            if self.chain.policy_exists(self.policy.code):
-                return self._from_log("PolicyRegistry", "PolicyRegistered", self.policy.code)
-            return None
-        record = self.chain.read_claim(self.claim.code)
+            p, record = self.policy, self.chain.read_policy(self.policy.code)
+            if record is None:
+                return None
+            if (record["product"], record["field_id"], record["farmer"].lower(), record["sum_insured"], record["trigger_bps"], record["start"], record["end"]) != (
+                    p.product_code, p.plot.code, p.farmer.wallet.lower(), p.sum_insured, p.trigger_bps,
+                    int(policy_start(p).timestamp()), int(policy_end(p).timestamp())):
+                raise ChainRefused("OtherRecord")
+            return self._from_log("PolicyRegistry", "PolicyRegistered", p.code)
+        c, record = self.claim, self.chain.read_claim(self.claim.code)
         if kind == "claim":
-            return self._from_log("ClaimManager", "ClaimRecorded", self.claim.code) if record else None
+            if record is None:
+                return None
+            # the account fingerprint contains a random secret of this farmer, so no other claim can have the same one
+            if (record["policy_id"], record["field_id"], record["crop"], record["cause"], record["damage_at"], record["account_hash"], record["previous_claim_id"]) != (
+                    c.policy.code, c.plot.code, c.crop, c.cause, int(c.damage_at.timestamp()), c.account_hash, c.previous.code if c.previous else ""):
+                raise ChainRefused("OtherRecord")
+            return self._from_log("ClaimManager", "ClaimRecorded", c.code)
         if record is None:
             raise ChainDown("the claim itself is not on the chain yet")
         if kind == "evidence":
-            same = (record["photos_hash"], record["details_hash"], record["damage_bps"]) == (
-                self.claim.photos_hash, self.claim.details_hash, self.claim.damage_bps)
-            return Receipt(True, "", now()) if same or record["state"] != "pending" else None
-        if record["state"] == "approved" and kind == "approve" and record["transaction_number"] == self.decision.transaction_number:
-            return self._from_log("ClaimManager", "ClaimApproved", self.claim.code)
-        if record["state"] == "rejected" and kind == "reject" and record["reason_hash"] == self.decision.reason_hash:
-            return self._from_log("ClaimManager", "ClaimRejected", self.claim.code)
-        return None
+            if record["state"] != "pending":
+                return Receipt(True, "", now())
+            # Only new evidence may be added. If anything recorded was changed since, the change must not become official.
+            evidence = Evidence(c, from_disk=True)
+            match = evidence.match(record)
+            if not match.known or match.damage_bps != record["damage_bps"] or (evidence.photos_hash(), evidence.details_hash(), evidence.damage_bps) != (
+                    c.photos_hash, c.details_hash, c.damage_bps):
+                raise ChainRefused("DataChanged")
+            return Receipt(True, "", now()) if match.current else None
+        d = self.decision
+        if record["state"] == "pending":
+            if kind == "approve" and verify_claim(self.db, c, self.chain)["state"] == "changed":
+                raise ChainRefused("DataChanged")           # never pay for a claim somebody edited in the database
+            return None
+        if (record["state"], record["transaction_number"]) != ("approved", d.transaction_number) and (record["state"], record["reason_hash"]) != ("rejected", d.reason_hash):
+            self._adopt(record)
+        return self._from_log("ClaimManager", "ClaimApproved" if record["state"] == "approved" else "ClaimRejected", c.code)
+
+    def _adopt(self, record: dict) -> None:
+        """
+        The chain holds a decision this database does not know, for example because an older backup was
+        restored. The blockchain counts, so its decision replaces the new one. Nothing is paid twice.
+        """
+        db, d = self.db, self.decision
+        asked_by, approved = d.officer_id, record["state"] == "approved"
+        d.kind = "approve" if approved else "reject"
+        d.amount, d.transaction_number = (record["amount"], record["transaction_number"]) if approved else (None, None)
+        d.reason_type, d.reason_hash = (None, None) if approved else (record["reason_type"], record["reason_hash"])
+        d.reason_text = None if approved else "The text of this reason is no longer in the database."
+        d.officer_id = db.scalar(select(User.id).where(User.role == "officer", User.login == record["officer"])) or d.officer_id
+        audit(db, None, "decision_restored", self.claim, kind=d.kind, amount=d.amount)
+        notify(db, asked_by, "refused", f"Claim {self.claim.code} was already decided",
+               f"The blockchain shows that this claim was {record['state']} earlier. That decision counts, yours was not recorded.", self.claim)
+        db.flush()
 
     def _from_log(self, contract: str, event: str, code: str) -> Receipt:
         from eth_utils import keccak
@@ -159,6 +201,9 @@ class Work:
         audit(db, None, "decision_recorded", claim, tx=receipt.tx_hash, kind=d.kind)
 
     REFUSALS = {
+        "DataChanged": "the stored data of this claim no longer matches the blockchain. Press Verify to see what was changed",
+        "OtherRecord": "the blockchain already holds a different record with this number",
+        "UnknownPolicy": "the policy is not on the blockchain",
         "InsurerBalanceTooLow": "the insurer's account does not have enough money",
         "AboveRemainingCoverage": "the amount is above the remaining coverage",
         "AlreadyDecided": "the claim is already decided on the blockchain",
@@ -169,18 +214,32 @@ class Work:
         db, job = self.db, self.job
         job.state, job.error, job.done_at, job.raw_tx = "failed", reason[:300], now(), None
         log.error("job %s (%s) refused: %s", job.id, job.kind, reason)
+        words = self.REFUSALS.get(reason, reason)
         if job.kind == "policy":
             self.policy.chain_state = "failed"
-        elif job.kind == "claim":
-            self.claim.chain_state = "failed"
-            audit(db, None, "claim_refused", self.claim, reason=reason)
+        elif job.kind in ("claim", "evidence"):
+            audit(db, None, f"{job.kind}_refused", self.claim, reason=reason)
+            if job.kind == "claim":
+                self.claim.chain_state = "failed"
+                self._take_back("the claim itself could not be recorded")
+            what = "The claim" if job.kind == "claim" else "New evidence"
+            for officer_id in db.scalars(select(User.id).where(User.role == "officer", User.active)).all():
+                notify(db, officer_id, "refused", f"Claim {self.claim.code} needs your attention", f"{what} was not recorded on the blockchain because {words}.", self.claim)
         elif job.kind in ("approve", "reject"):
-            officer_id, words = self.decision.officer_id, self.REFUSALS.get(reason, reason)
-            audit(db, None, "decision_refused", self.claim, reason=reason, kind=self.decision.kind, amount=self.decision.amount)
-            db.delete(self.decision)
-            self.claim.status = "pending"
-            notify(db, officer_id, "refused", f"Claim {self.claim.code} needs your attention",
-                   f"The decision was not recorded because {words}. Nothing was paid. Please decide again.", self.claim)
+            self._take_back(words)
+
+    def _take_back(self, words: str) -> None:
+        """Undo a decision that was not recorded, so the claim can be decided again."""
+        db, d = self.db, self.claim.decision
+        if d is None or self.claim.status != "processing":
+            return
+        for other in db.scalars(select(ChainJob).where(ChainJob.decision_id == d.id, ChainJob.state == "waiting")):
+            other.state, other.error, other.done_at = "failed", words[:300], now()
+        audit(db, None, "decision_refused", self.claim, reason=words, kind=d.kind, amount=d.amount)
+        notify(db, d.officer_id, "refused", f"Claim {self.claim.code} needs your attention",
+               f"The decision was not recorded because {words}. Nothing was paid. Please decide again.", self.claim)
+        db.delete(d)
+        self.claim.status = "pending"
 
 
 def run_chain_job(db: Session, job: ChainJob) -> None:
@@ -198,13 +257,13 @@ def run_chain_job(db: Session, job: ChainJob) -> None:
                 db.commit()
     # 2. nothing sent yet: is there anything to do, and would the contract accept it?
     if not job.tx_hash:
-        done = work.already_done()
-        if done:
-            work.finish(done)
-            db.commit()
-            return
-        call = work.call()
         try:
+            done = work.already_done()
+            if done:
+                work.finish(done)
+                db.commit()
+                return
+            call = work.call()
             chain.check(work.role, call)
         except ChainRefused as exc:
             if exc.name == "FutureDamageDate":      # the chain's clock moves with its blocks and is a few seconds behind
@@ -239,46 +298,78 @@ def run_chain_job(db: Session, job: ChainJob) -> None:
     db.commit()
 
 
+def do_chain_job(db: Session, job: ChainJob) -> bool:
+    """True if the job is finished. A job that fails waits longer each time and never stops the others for good."""
+    job_id = job.id
+    try:
+        run_chain_job(db, job)
+        return True
+    except (ChainMismatch, OperationalError):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        expected = isinstance(exc, ChainDown)
+        db.rollback()
+        job = db.get(ChainJob, job_id)
+        job.attempts += 1
+        job.error = (str(exc) if expected else f"{type(exc).__name__}: {exc}")[:300]
+        job.next_try_at = now() + dt.timedelta(seconds=min(15, 1 + job.attempts) if expected else min(60, 2 ** min(job.attempts, 6)))
+        db.commit()
+        if expected:
+            log.warning("chain job %s waits: %s", job_id, exc)
+        else:
+            log.exception("chain job %s (%s) had an unexpected problem", job_id, job.kind)
+        return False
+
+
+def note_mismatch(problem: str) -> None:
+    """Shown to the officers. Taken away again by the first check that succeeds."""
+    with session_scope() as db:
+        row = db.get(ChainDeployment, 1) or ChainDeployment(id=1, genesis_hash="", chain_id=0, addresses={}, ready=False)
+        if row.problem != problem:
+            log.error("STOPPED writing to the blockchain. %s", problem)
+        row.problem = problem
+        db.add(row)
+
+
+CHECK_SECONDS = 20
+
+
 def chain_loop() -> None:
-    s = get_settings()
-    # only one worker may write to the chain, even if two are started by mistake
+    s, chain = get_settings(), get_chain()
     with engine().connect() as guard:
-        while not guard.scalar(select(func.pg_try_advisory_lock(CHAIN_LOCK))):
-            guard.rollback()
-            if stopping.wait(2):
-                return
-        guard.commit()
-        deployed = False
-        while not stopping.is_set():
-            guard.execute(text("select 1"))          # fails if the lock's connection is lost, and the loop restarts
+        try:
+            # only one worker may write to the chain, even if two are started by mistake
+            while not guard.scalar(select(func.pg_try_advisory_lock(CHAIN_LOCK))):
+                guard.rollback()
+                if stopping.wait(2):
+                    return
             guard.commit()
-            pause = s.chain_poll_seconds
-            with session_scope() as db:
+            checked = None
+            while not stopping.is_set():
+                guard.execute(text("select 1"))      # fails if the lock's connection is lost, and the loop restarts
+                guard.commit()
+                pause = s.chain_poll_seconds
                 try:
-                    if not deployed:
-                        get_chain().deploy(db)
-                        deployed = True
-                        log.info("contracts are ready: %s", get_chain().addresses)
-                    job = next_chain_job(db)
-                    if job:
-                        job_id = job.id
-                        try:
-                            run_chain_job(db, job)
+                    with session_scope() as db:
+                        job = next_chain_job(db)
+                        if job or checked is None or time.monotonic() - checked > CHECK_SECONDS:
+                            chain.deploy(db)         # creates the contracts, or makes sure this is still our chain
+                            if checked is None:
+                                log.info("contracts are ready: %s", chain.addresses)
+                            checked = time.monotonic()
+                        if job and do_chain_job(db, job):
                             pause = 0
-                        except ChainDown as exc:
-                            db.rollback()
-                            job = db.get(ChainJob, job_id)
-                            job.attempts += 1
-                            job.error = str(exc)[:300]
-                            job.next_try_at = now() + dt.timedelta(seconds=min(15, 1 + job.attempts))
-                            db.commit()
-                            log.warning("chain job %s waits: %s", job_id, exc)
-                except ChainDown as exc:
+                except ChainMismatch as exc:
+                    note_mismatch(str(exc))
+                    checked, pause = None, 10
+                except (ChainDown, ChainRefused) as exc:
                     log.warning("blockchain not available: %s", exc)
-                    pause = 3
-            beat("chain")
-            if pause:
-                stopping.wait(pause)
+                    checked, pause = None, 3
+                beat("chain")
+                if pause:
+                    stopping.wait(pause)
+        finally:
+            guard.invalidate()                       # really close it: a pooled connection would keep the lock
 
 
 # ================================================================ flood scans
@@ -286,6 +377,7 @@ def chain_loop() -> None:
 LEASE = dt.timedelta(minutes=2)
 MAX_TRIES = 30
 MODEL_DOWN = "The flood model cannot be reached right now. Trying again."
+GAVE_UP = "The flood model could not be reached for a long time. The insurance officer can start the check again."
 
 
 def take_scan(db: Session) -> Optional[Scan]:
@@ -305,7 +397,9 @@ def finish_scan(scan_id, *, result: Optional[dict] = None, error: Optional[str] 
     with session_scope() as db:
         scan = db.scalar(select(Scan).where(Scan.id == scan_id).with_for_update())
         if scan is None or scan.state != "running":
-            return                                   # stopped by the officer in the meantime
+            if scan is None:                         # the picture was removed in the meantime
+                file_store.remove_scan_folder(scan_id)
+            return                                   # or the officer stopped it
         scan.lease_until = None
         if free_retry:
             scan.attempts -= 1
@@ -314,7 +408,7 @@ def finish_scan(scan_id, *, result: Optional[dict] = None, error: Optional[str] 
             return
         scan.finished_at = now()
         if result is None:
-            scan.state, scan.error = "failed", (error or "The flood check failed.")[:300]
+            scan.state, scan.error = "failed", (GAVE_UP if error == MODEL_DOWN else error or "The flood check failed.")[:300]
             return
         percentage = result.get("flood_percentage")
         scan.state, scan.progress, scan.error, scan.result = "done", 1.0, None, result
@@ -331,7 +425,7 @@ def finish_scan(scan_id, *, result: Optional[dict] = None, error: Optional[str] 
 def run_scan(scan: Scan) -> None:
     with session_scope() as db:
         file = db.get(ClaimFile, scan.file_id)
-        body = {"image": file.path, "out_dir": file_store.scan_dir(scan.id), "image_type": file.image_type, "outline": scan.outline}
+        body = {"image": file.path, "out_dir": file_store.scan_dir(scan.id), "image_type": file.image_type, "outline": scan.outline, "gsd_m": scan.gsd_m}
     result = error = None
     last = time.monotonic()
     try:
@@ -366,7 +460,8 @@ def run_scan(scan: Scan) -> None:
         log.error("scan %s failed: %s", scan.id, error)
         return finish_scan(scan.id, error="The flood check could not read this image." if error else MODEL_DOWN,
                            retry_in=None if error else 5)
-    result["mask_sha256"] = hashes.sha256_file(file_store.absolute(body["out_dir"] + "/mask.png"))
+    made = scan_files(scan)
+    result["mask_sha256"], result["shown_sha256"] = hashes.sha256_file(*made["map"]), hashes.sha256_file(*made["shown"])
     return finish_scan(scan.id, result=result)
 
 
@@ -399,13 +494,15 @@ def push_loop() -> None:
 def tidy() -> None:
     old = now() - dt.timedelta(hours=get_settings().draft_file_hours)
     with session_scope() as db:
-        for file in db.scalars(select(ClaimFile).where(ClaimFile.claim_id.is_(None), ClaimFile.created_at < old).limit(200)):
-            db.execute(delete(Scan).where(Scan.file_id == file.id))
-            db.delete(file)
+        for file_id in db.scalars(select(ClaimFile.id).where(ClaimFile.claim_id.is_(None), ClaimFile.created_at < old).limit(200)).all():
+            # locked and looked at again: the farmer may be sending the claim at this very moment
+            file = db.scalar(select(ClaimFile).where(ClaimFile.id == file_id, ClaimFile.claim_id.is_(None)).with_for_update(skip_locked=True))
+            if file:
+                file_store.delete_file(db, file)
             db.commit()
-            file_store.remove_from_disk(file)
         db.execute(delete(LoginSession).where(LoginSession.expires_at < now()))
-        db.execute(delete(LoginAttempt).where(LoginAttempt.at < now() - dt.timedelta(days=2)))
+        db.execute(delete(LoginAttempt).where(or_(LoginAttempt.at < now() - dt.timedelta(days=60),
+                                                  and_(LoginAttempt.ok.is_(False), LoginAttempt.at < now() - dt.timedelta(days=2)))))
 
 
 def tidy_loop() -> None:

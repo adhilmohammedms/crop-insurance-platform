@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { Link, useNavigate, useParams } from "react-router";
 import { api } from "../../shared/api";
 import { date, dateTime, hectares, indianNow, money, toIndianInputs } from "../../shared/format";
-import { OutlineDialog, ScanResult } from "../../shared/pictures";
+import { OutlineDialog, ScanResult, WrongType } from "../../shared/pictures";
 import { useSession } from "../../shared/session";
 import type { Claim, FarmerInfo, Home, ImageType, Options, Policy, Scan } from "../../shared/types";
 import { Button, Dialog, Empty, LinkButton, Load, Loading, message, Notice, PageHead, Select, TextArea, TextInput, Tiles, useAction, useOnline } from "../../shared/ui";
@@ -38,7 +38,8 @@ function Correct({ code, options, home }: { code: string; options: Options; home
         if (c.status !== "rejected") return <Empty title="This claim cannot be changed" action={<LinkButton to={`/claims/${code}`}>Open the claim</LinkButton>}>Only a rejected claim can be corrected.</Empty>;
         const fresh = () => emptyDraft(code, {
           previous_code: code, policy_id: c.policy.id, crop: c.crop, cause: c.cause, description: c.description, ...toIndianInputs(c.damage_at),
-          files: c.files.map((f): DraftFile => ({ key: f.id, kind: f.kind, image_type: f.image_type, name: f.kind === "photo" ? "Photo from the first claim" : "Aerial image from the first claim", size: f.size, server: f, reused: true })),
+          // all photos and the newest aerial image, which may have been added by the officer
+          files: [...c.files.filter((f) => f.kind === "photo"), ...c.files.filter((f) => f.kind === "aerial").slice(-1)].map((f): DraftFile => ({ key: f.id, kind: f.kind, image_type: f.image_type, name: f.kind === "photo" ? "Photo from the first claim" : "Aerial image from the first claim", size: f.size, server: f, reused: true })),
         });
         return <Open slot={code} options={options} home={home} fresh={fresh} old={c} />;
       }}
@@ -55,7 +56,7 @@ function Open(props: { slot: string; options: Options; home: Home; fresh: () => 
     return () => { on = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.slot, user]);
-  return keeper ? <Form {...props} keeper={keeper} again={() => { forget(keeper); setKeeper(null); void openDraft(user!.id, props.slot, props.fresh).then(setKeeper); }} /> : <Loading />;
+  return keeper ? <Form key={keeper.draft.key} {...props} keeper={keeper} again={() => { forget(keeper); setKeeper(null); void openDraft(user!.id, props.slot, props.fresh).then(setKeeper); }} /> : <Loading />;
 }
 
 const usable = (p: Policy, days: number) => p.status !== "upcoming" && new Date(p.end_date + "T23:59:59+05:30").getTime() + days * 86_400_000 > Date.now();
@@ -124,6 +125,12 @@ function Form({ options, home, old, keeper, again }: { options: Options; home: H
   const shown: Errors = { ...errors, ...(field && !errors[field] ? { [field]: d.problem!.message } : {}) };
   const props = { d, set, options, home, policy, errors: shown, keeper, live };
   const busy = d.send;
+  if (live.elsewhere) return <Empty title="Open in another window" action={<Button onClick={again}>Continue here</Button>}>You opened this claim in a newer window. Nothing is lost.</Empty>;
+  if (d.problem?.code === "already_sent") return (
+    <Empty title={`This claim has arrived as ${d.problem.claim}`} action={<Button onClick={async () => { const code = d.problem!.claim!; await keeper.discard(); navigate(`/claims/${code}`, { replace: true }); }}>Open {d.problem.claim}</Button>}>
+      It was sent before your last change, so that change is not part of it. If the claim is rejected because of that, you can correct it.
+    </Empty>
+  );
   const aerial = d.files.some((f) => f.kind === "aerial");
 
   return (
@@ -132,7 +139,7 @@ function Form({ options, home, old, keeper, again }: { options: Options; home: H
         <ol className="steps" aria-hidden>{STEPS.map((s, i) => <li key={s} className={i < step ? "done" : i === step ? "now" : ""} />)}</ol>
         <div className="row between small muted">
           <span>{old ? `Correcting ${old.code}, step` : "Step"} {step + 1} of {STEPS.length}</span>
-          {started(d) && <span className="saved">{live.saved ? "Saved on this device" : "Not saved: storage is full"}</span>}
+          {started(d) && <span className="saved" style={live.saved ? undefined : { color: "var(--bad)" }}>{live.saved ? "Saved on this device" : "Not saved"}</span>}
         </div>
         <PageHead title={STEPS[step]} />
       </div>
@@ -141,6 +148,7 @@ function Form({ options, home, old, keeper, again }: { options: Options; home: H
         <Notice look="bad" live>{d.problem.message}{d.problem.claim && <> <Link to={`/claims/${d.problem.claim}`}>Open {d.problem.claim}</Link></>}</Notice>
       )}
       {field === "damage_at" && d.problem?.claim && step === 1 && <Notice><Link to={`/claims/${d.problem.claim}`}>Open {d.problem.claim}</Link> to see what you already sent.</Notice>}
+      {!live.saved && <Notice look="warn" live><strong>The storage of this phone is full.</strong> Your claim is not saved. Please keep the app open until it is sent, or free some space.</Notice>}
       <fieldset disabled={busy} className="stack loose">
         {step === 0 && <WhichField {...props} />}
         {step === 1 && <WhatHappened {...props} />}
@@ -225,7 +233,9 @@ function ShowDamage({ d, set, options, errors, keeper, live }: StepProps) {
   const add = async (files: FileList | null) => {
     setTooBig("");
     set({});                                   // an old "please add a photo" goes away
-    for (const f of [...(files ?? [])].slice(0, left)) {
+    const chosen = [...(files ?? [])];
+    if (chosen.length > left) setTooBig(`Only ${options.limits.photos} photos are possible, so the last ${chosen.length - left} ${chosen.length - left === 1 ? "was" : "were"} not added.`);
+    for (const f of chosen.slice(0, left)) {
       if (f.size > options.limits.photo_mb * 1024 * 1024) setTooBig(`${f.name} is larger than ${options.limits.photo_mb} MB. Please choose a smaller photo.`);
       else await keeper.add(f, "photo");
     }
@@ -264,15 +274,13 @@ function Uploads({ files, keeper, live }: { files: DraftFile[]; keeper: DraftKee
 
 function useLocalPicture(file: DraftFile): string | null {
   const [url, setUrl] = useState<string | null>(null);
-  const ready = !!file.server;
   useEffect(() => {
-    if (ready) return;
     let made = "";
     let on = true;
     void store.get<Blob>("blob:" + file.key).then((b) => { if (on && b && !/tiff?$/i.test(b.type || file.name)) setUrl((made = URL.createObjectURL(b))); });
     return () => { on = false; if (made) URL.revokeObjectURL(made); };
-  }, [file.key, file.name, ready]);
-  return file.server?.thumb ?? url;
+  }, [file.key, file.name]);
+  return url ?? file.server?.thumb ?? null;            // the copy on the phone also works without internet
 }
 
 function Upload({ file: f, name, keeper, live }: { file: DraftFile; name: string; keeper: DraftKeeper; live: StepProps["live"] }) {
@@ -311,9 +319,11 @@ function FromAbove({ d, options, keeper, live }: StepProps) {
     if (f.size > options.limits.aerial_mb * 1024 * 1024) return setTooBig(`This image is larger than ${options.limits.aerial_mb} MB.`);
     await keeper.add(f, "aerial", type);
   };
+  const retype = useAction(async (f: DraftFile) => keeper.retype(f.key, f.image_type === "colour" ? "infrared" : "colour"));
   if (file) return (
     <>
       <Uploads files={[file]} keeper={keeper} live={live} />
+      {file.server && <WrongType file={file.server} busy={retype.busy} onChange={file.reused ? undefined : () => retype.start(file)} />}
       {flood ? file.server && <FloodCheck file={file} keeper={keeper} /> : <ManualOnly cause={options.causes[d.cause]} />}
     </>
   );
@@ -400,6 +410,7 @@ function Summary({ d, options, policy, keeper, live, go }: StepProps & { go: (st
       </Part>
       <Part title="Picture from above" onEdit={() => go(3)}>
         {!aerial ? <p className="muted">None. An officer can add one later.</p>
+          : aerial.server?.wrong_type ? <WrongType file={aerial.server} />
           : d.cause !== "flood" ? <ManualOnly cause={options.causes[d.cause]} />
           : aerial.reused ? <p className="muted">From your first claim</p>
           : scan ? <ScanResult scan={scan} notes={false} /> : <p className="muted">The flood check is running. The result is added to your claim.</p>}

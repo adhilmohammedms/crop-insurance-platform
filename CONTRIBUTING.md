@@ -27,12 +27,12 @@ gh api -X PUT repos/OWNER/crop-insurance-platform/collaborators/USERNAME -f perm
 |---|---|
 | Contracts | `cd blockchain && npm install && npm test` |
 | Contracts changed? Update the build | `cd blockchain && npm run build` |
-| API | `cd backend && python -m pytest` (needs PostgreSQL, see `backend/tests/conftest.py`) |
+| API | `cd blockchain && npm install`, then `cd backend && pip install -r requirements-dev.txt && python -m pytest` (needs PostgreSQL, see `backend/tests/conftest.py`; the tests start their own small blockchain from `blockchain/`) |
 | Flood engine | `cd model-service && python -m pytest` |
 | App | `cd frontend && npm install && npm test && npm run build` |
-| Everything in a real browser | `docker compose stop`, then `cd e2e && npm install && npx playwright install chromium && node stack.mjs up && npx playwright test` |
+| Everything in a real browser | `docker compose stop`, then `cd e2e && npm install && npx playwright install chromium webkit && node stack.mjs up && npx playwright test` |
 
-The browser tests use a second installation with its own data on port 8090, so your demo data stays as it is. `node stack.mjs stop` stops it.
+WebKit is the engine of Safari on the iPhone. The browser tests use a second installation with its own data on port 8090, so your demo data stays as it is. `node stack.mjs stop` stops it.
 For changes to the app, `cd frontend && npm run dev` shows them at once and uses the API of the running platform.
 
 Text style: simple words, short sentences. Colours, spacing and buttons come from the shared design system, please do not add one-off styles.

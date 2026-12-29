@@ -3,6 +3,7 @@ import uuid
 from app import worker
 from app.db import session_scope
 from app.models import PushSubscription, Scan
+from app.services import files as store
 from app.services import push
 from app.services.chain import get_chain
 from conftest import Farmer, aerial, claim_row, days_back, error, photo, run_scans, settle
@@ -155,20 +156,27 @@ def test_a_flood_image_is_always_checked(farmer, officer):
 
 def test_phone_notifications(farmer, officer, monkeypatch):
     assert len(farmer.get("/push/key")["key"]) > 80
-    address = {"endpoint": "https://push.example/" + uuid.uuid4().hex, "keys": {"p256dh": "k", "auth": "a"}, "expirationTime": None}
-    farmer.post("/push", 422, json={**address, "endpoint": "http://inside.example"})
+    address = {"endpoint": "https://fcm.googleapis.com/fcm/send/" + uuid.uuid4().hex, "keys": {"p256dh": "k", "auth": "a"}, "expirationTime": None}
+    for wrong in ("http://fcm.googleapis.com/x", "https://inside.example/x", "https://127.0.0.1/x", "https://fcm.googleapis.com.evil.example/x",
+                  "https://fcm.googleapis.com:8000/x", "https://a@fcm.googleapis.com/x"):
+        farmer.post("/push", 422, json={**address, "endpoint": wrong})
+    for n in range(12):                                                                            # old phones are forgotten
+        farmer.post("/push", 204, json={**address, "endpoint": f"https://web.push.apple.com/{uuid.uuid4().hex}"})
     farmer.post("/push", 204, json=address)
     code = farmer.claim(files=[farmer.upload(photo())["id"]])["code"]
     officer.post(f"/claims/{code}/approve", json={"amount": 12_345_00})
     settle()
     sent = []
+    with session_scope() as s:
+        from app.models import User
+        assert len(s.scalars(select(PushSubscription).join(User, User.id == PushSubscription.user_id).where(User.login == farmer.form["phone"])).all()) == 10
     monkeypatch.setattr(push, "webpush", lambda target, body, **k: sent.append((target["endpoint"], body)))
     with session_scope() as s:
         from app.models import Claim, Notification
         note = s.scalar(select(Notification).join(Claim).where(Claim.code == code, Notification.kind == "approved"))
         push.deliver(s, note)
         assert note.push_state == "sent"
-    assert sent[0][0] == address["endpoint"] and "12,345" in sent[0][1] and f"/claims/{code}" in sent[0][1]
+    assert address["endpoint"] in [s[0] for s in sent] and "12,345" in sent[0][1] and f"/claims/{code}" in sent[0][1]
 
     def gone(*_, **__):
         from types import SimpleNamespace
@@ -200,8 +208,56 @@ def test_unsent_uploads_are_tidied_away(farmer, db):
 
     from app.models import ClaimFile
     old, fresh = farmer.upload(), farmer.upload()
-    db.get(ClaimFile, uuid.UUID(old["id"])).created_at -= dt.timedelta(days=10)
+    db.get(ClaimFile, uuid.UUID(old["id"])).created_at -= dt.timedelta(days=40)
+    db.get(ClaimFile, uuid.UUID(fresh["id"])).created_at -= dt.timedelta(days=20)                 # a farmer may need a while to finish a claim
     db.commit()
+    image = farmer.upload(aerial(), "aerial", image_type="colour")
+    scan = farmer.post(f"/files/{image['id']}/scan", 202, json={})["id"]
+    run_scans()
+    folder = store.root() / store.scan_dir(scan)
+    assert folder.is_dir()
+    farmer.call("DELETE", f"/files/{image['id']}", 204)
+    assert not folder.exists()
     worker.tidy()
     farmer.get(f"/files/{old['id']}/preview", 404)
     farmer.get(f"/files/{fresh['id']}/preview")
+
+
+def test_correcting_a_claim_to_which_the_officer_added_an_image(farmer, officer):
+    code = farmer.claim()["code"]
+    officer.post(f"/claims/{code}/aerial", 201, files={"file": ("a.png", aerial(0.6))}, data={"image_type": "colour"})
+    run_scans()
+    settle()
+    officer.post(f"/claims/{code}/reject", json={"reason_type": "form_error", "reason_text": "Please correct the date"})
+    settle()
+    old = farmer.get(f"/claims/{code}")
+    assert error(Farmer().claim(422, files=[f["id"] for f in old["files"]]))["code"] == "file_missing"
+    new = farmer.claim(previous_code=code, damage_at=days_back(4), files=[f["id"] for f in old["files"]])
+    assert len(new["files"]) == 2 and new["damage_percent"] == old["damage_percent"] > 59
+    settle()
+    assert farmer.get(f"/claims/{new['code']}/verify")["state"] == "matches"
+    officer.post(f"/claims/{new['code']}/aerial", 201, files={"file": ("a.png", aerial(0.2))}, data={"image_type": "colour"})
+    run_scans()
+    settle()
+    assert farmer.get(f"/claims/{new['code']}")["damage_percent"] < 21 and farmer.get(f"/claims/{new['code']}/verify")["state"] == "matches"
+
+
+def test_flooded_area_when_the_ground_resolution_is_known(farmer, officer):
+    image = farmer.upload(aerial(0.5, 600), "aerial", image_type="colour")
+    code = farmer.claim(files=[farmer.upload()["id"], image["id"]])["code"]
+    run_scans()
+    settle()
+    assert "flood_area_hectares" not in officer.get(f"/claims/{code}")["scans"][0]                 # never made up
+    officer.post(f"/claims/{code}/scan", 422, json={"file_id": image["id"], "ground_cm": 0})
+    officer.post(f"/claims/{code}/scan", 202, json={"file_id": image["id"], "ground_cm": 10})
+    run_scans()
+    settle()
+    scan = officer.get(f"/claims/{code}")["scans"][0]
+    assert abs(scan["flood_area_hectares"] - 0.18) < 0.01                                          # 60 m x 60 m, half of it
+    assert officer.get(f"/claims/{code}/verify")["state"] == "matches"
+
+
+def test_the_last_page_of_the_list_is_never_empty(officer):
+    Farmer().claim()
+    answer = officer.get("/claims?page=500")
+    assert answer["claims"] and answer["page"] == answer["pages"]

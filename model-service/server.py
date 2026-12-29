@@ -20,7 +20,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from engine.flood import Cancelled, FloodSegmenter
-from engine.gsd import read_image_gsd
+from engine.gsd import GsdInfo, read_image_gsd
 from engine.image_type import guess_image_type
 from engine.quality import build_quality_report
 from engine.roi import BoundaryError, parse_boundary
@@ -40,6 +40,7 @@ class ScanRequest(BaseModel):
     out_dir: str
     image_type: Literal["infrared", "colour"]
     outline: Optional[List[List[float]]] = None
+    gsd_m: Optional[float] = None                 # metres per pixel, if a person entered it
 
 
 def inside_files(relative: str) -> Path:
@@ -70,6 +71,9 @@ def scan(request: ScanRequest, image: Path, out_dir: Path, report) -> dict:
     segmenter = load(request.image_type)
     outline = parse_boundary(request.outline)
     ground = read_image_gsd(str(image))
+    if request.gsd_m:
+        ground = GsdInfo(gsd_m=request.gsd_m, source="entered", detail="Entered by the insurance officer", is_measured=False,
+                         gimbal_pitch_deg=ground.gimbal_pitch_deg if ground else None, oblique=ground.oblique if ground else None)
     metres = ground.gsd_m if ground else None
     seg = segmenter.run(image, out_dir, gsd_m=metres, outline=outline, progress=report)
     looks = guess_image_type(str(image))
@@ -129,9 +133,10 @@ def start_scan(request: ScanRequest) -> StreamingResponse:
             _busy.release()
             events.put(None)
 
+    # started here and not inside the answer: if the caller hangs up before reading, the lock is still released
+    threading.Thread(target=work, daemon=True).start()
+
     def stream():
-        thread = threading.Thread(target=work, daemon=True)
-        thread.start()
         try:
             while True:
                 try:

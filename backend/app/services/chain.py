@@ -23,22 +23,34 @@ import requests
 import rlp
 from eth_account import Account
 from eth_utils import keccak, to_checksum_address
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from web3 import Web3
 from web3.exceptions import (
-    ContractCustomError, ContractLogicError, ContractPanicError, TransactionNotFound, Web3Exception,
+    BlockNotFound, ContractCustomError, ContractLogicError, ContractPanicError, TransactionNotFound, Web3Exception,
 )
 from web3.middleware import ExtraDataToPOAMiddleware
 
 from ..config import MANUAL_BPS, get_settings
-from ..models import ChainDeployment
+from ..models import ChainDeployment, Claim, Policy
 
 STATES = {0: "none", 1: "pending", 2: "approved", 3: "rejected"}
 GAS = 6_000_000
+CONTRACTS = ["TestRupee", "PolicyRegistry", "PayoutVault", "ClaimManager"]
 
 
 class ChainDown(Exception):
     """The blockchain cannot be reached right now. Try again later."""
+
+
+class ChainMismatch(ChainDown):
+    """Blockchain and database do not belong together. Nothing may be written until that is repaired."""
+
+
+OTHER_CHAIN = ("The blockchain was replaced or emptied: it does not hold the records this database knows about. "
+               "Restore the blockchain data that belongs to this database.")
+OLD_DATABASE = ("The blockchain holds more records than this database: the database was replaced or an older copy was restored. "
+                "Restore the newest database backup.")
 
 
 class ChainRefused(Exception):
@@ -164,6 +176,19 @@ class Chain:
             return Receipt(found["status"] == 1, tx_hash, dt.datetime.fromtimestamp(stamp, dt.timezone.utc))
         return self.guard(read)
 
+    def transaction_did(self, tx_hash: Optional[str], contract: str, event: str, code: str) -> bool:
+        """Is this really the transaction that recorded this claim?"""
+        def read() -> bool:
+            try:
+                found = self.w3.eth.get_transaction_receipt(tx_hash)
+            except (TransactionNotFound, ValueError):
+                return False
+            kinds = next(e for e in self.build[contract]["abi"] if e.get("name") == event and e["type"] == "event")["inputs"]
+            topic = bytes(keccak(text=f"{event}({','.join(i['type'] for i in kinds)})"))
+            return any(log["address"].lower() == self.addresses[contract].lower()
+                       and [bytes(t) for t in log["topics"][:2]] == [topic, keccak(text=code)] for log in found["logs"])
+        return bool(tx_hash) and re.fullmatch(r"0x[0-9a-f]{64}", tx_hash or "") is not None and self.guard(read)
+
     def find_event(self, contract: str, event: str, key: bytes) -> Optional[Receipt]:
         """The transaction that caused something we find on the chain but have no record of."""
         def read():
@@ -175,10 +200,10 @@ class Chain:
 
     # ------------------------------------------------------------ deployment
 
-    def deployment_steps(self) -> tuple[dict[str, str], list]:
+    def deployment_steps(self) -> tuple[dict[str, str], list, list]:
         """
-        The admin account does nothing but these steps, in this order. Contract addresses follow from
-        the step number, so an interrupted deployment simply continues where it stopped.
+        (addresses, the four contracts, the settings after that). The admin account's first four
+        transactions create the contracts, so their addresses are known before they exist.
         """
         admin = Account.from_key(self.keys["admin"]).address
         recorder = Account.from_key(self.keys["recorder"]).address
@@ -187,7 +212,7 @@ class Chain:
         def address(step: int) -> str:
             return to_checksum_address(keccak(rlp.encode([bytes.fromhex(admin[2:]), step]))[12:])
 
-        names = ["TestRupee", "PolicyRegistry", "PayoutVault", "ClaimManager"]
+        names = CONTRACTS
         where = {name: address(i) for i, name in enumerate(names)}
         arguments = {
             "TestRupee": [admin], "PolicyRegistry": [admin], "PayoutVault": [admin, where["TestRupee"]],
@@ -200,17 +225,27 @@ class Chain:
                             .constructor(*arguments[name]).data_in_transaction}
 
         def role(contract, label, who):
-            return lambda: {"call": self.contract(contract).functions.grantRole(keccak(text=label), who)}
+            """Skipped if it is there already, so an interrupted or failed set-up can simply run again."""
+            def step():
+                functions = self.contract(contract).functions
+                if self.guard(lambda: functions.hasRole(keccak(text=label), who).call()):
+                    return None
+                return {"call": functions.grantRole(keccak(text=label), who)}
+            return step
 
-        opening = get_settings().insurer_opening_balance_rupees * 100
-        return where, [
-            *[deploy(name) for name in names],
+        def opening_balance():
+            functions = self.contract("TestRupee").functions
+            if self.guard(lambda: functions.totalSupply().call()):
+                return None
+            return {"call": functions.mint(where["PayoutVault"], get_settings().insurer_opening_balance_rupees * 100)}
+
+        return where, [deploy(name) for name in names], [
             role("PolicyRegistry", "REGISTRAR_ROLE", recorder),
             role("PolicyRegistry", "CLAIMS_ROLE", where["ClaimManager"]),
             role("PayoutVault", "CLAIMS_ROLE", where["ClaimManager"]),
             role("ClaimManager", "RECORDER_ROLE", recorder),
             role("ClaimManager", "DECIDER_ROLE", decider),
-            lambda: {"call": self.contract("TestRupee").functions.mint(where["PayoutVault"], opening)},
+            opening_balance,
         ]
 
     def send_and_wait(self, role: str, *, call=None, data=None, seconds: float = 30) -> Receipt:
@@ -229,29 +264,77 @@ class Chain:
         raise ChainDown("the transaction was not confirmed in time")
 
     def deploy(self, db: Session) -> None:
-        """Make sure the contracts exist on this chain and remember where."""
-        _, genesis = self.head()
+        """
+        Start-up check, and set-up on a new chain. The contracts are created only for a database that
+        has never had any. In every other case the chain must be the one this database belongs to.
+        """
         row = db.get(ChainDeployment, 1)
-        if row and row.genesis_hash != genesis:
-            raise ChainDown("This is not the blockchain this database belongs to. Restore the matching backup.")
-        where, steps = self.deployment_steps()
+        if row and row.ready:
+            return self.check_same(db, row)
+        _, genesis = self.head()
+        where, contracts, settings = self.deployment_steps()
         self.addresses = where
         admin = Account.from_key(self.keys["admin"]).address
         done = self.guard(lambda: self.w3.eth.get_transaction_count(admin, "latest"))
-        for step in steps[done:]:
+        if done >= len(contracts) and any(self.records()):
+            raise ChainMismatch(OLD_DATABASE)
+        for step in contracts[done:]:
             self.send_and_wait("admin", **step())
-        if not row:
-            db.add(ChainDeployment(id=1, genesis_hash=genesis, chain_id=self.guard(lambda: self.w3.eth.chain_id),
-                                   addresses=where, ready=True))
-            db.commit()
+        for step in settings:
+            wanted = step()
+            if wanted:
+                self.send_and_wait("admin", **wanted)
+        block, digest = self.anchor() or (None, None)
+        if block is None:
+            raise ChainRefused("the contracts could not be created")
+        row = row or ChainDeployment(id=1)
+        row.genesis_hash, row.chain_id, row.addresses = genesis, self.guard(lambda: self.w3.eth.chain_id), where
+        row.ready, row.anchor_block, row.anchor_hash, row.problem = True, block, digest, None
+        db.add(row)
+        db.commit()
+
+    def anchor(self) -> Optional[tuple[int, str]]:
+        """Number and hash of the block in which the first contract was created. No other chain has the same one."""
+        def read():
+            logs = self.contract("TestRupee").events.RoleGranted().get_logs(from_block=0)
+            return (logs[0]["blockNumber"], "0x" + bytes(logs[0]["blockHash"]).hex()) if logs else None
+        return self.guard(read)
+
+    def records(self) -> tuple[int, int]:
+        """(policies, claims) on the chain"""
+        return self.guard(lambda: (self.contract("PolicyRegistry").functions.policyCount().call(),
+                                   self.contract("ClaimManager").functions.claimCount().call()))
+
+    def check_same(self, db: Session, row: ChainDeployment) -> None:
+        """Raises ChainMismatch if chain and database were not made by each other. Cheap, so it is done often."""
+        self.addresses = dict(row.addresses)
+        if row.anchor_hash is None:                       # installed before this check existed
+            found = self.anchor()
+            if found is None:
+                raise ChainMismatch(OTHER_CHAIN)
+            row.anchor_block, row.anchor_hash = found
+
+        def block_hash() -> Optional[str]:
+            try:
+                return "0x" + bytes(self.w3.eth.get_block(row.anchor_block)["hash"]).hex()
+            except BlockNotFound:
+                return None
+        if self.guard(block_hash) != row.anchor_hash:
+            raise ChainMismatch(OTHER_CHAIN)
+        policies, claims = self.records()                 # a row always exists before its record on the chain
+        if policies > (db.scalar(select(func.count()).select_from(Policy)) or 0) or claims > (db.scalar(select(func.count()).select_from(Claim)) or 0):
+            raise ChainMismatch(OLD_DATABASE)
+        row.problem = None
+        db.commit()
 
     def attach(self, db: Session) -> bool:
         """For the API: use the contracts the worker deployed. False while they are not there yet."""
-        if not self.addresses:
-            row = db.get(ChainDeployment, 1)
-            if not row or not row.ready:
-                return False
-            self.addresses = dict(row.addresses)
+        row = db.get(ChainDeployment, 1, populate_existing=True)
+        if row and row.problem:
+            raise ChainMismatch(row.problem)
+        if not row or not row.ready:
+            return False
+        self.addresses = dict(row.addresses)
         return True
 
     # ------------------------------------------------------------ reading

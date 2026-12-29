@@ -256,10 +256,29 @@ def _shift_into(dst: np.ndarray, src: np.ndarray, dy: int, dx: int) -> None:
     ] = src[max(-dy, 0) : h + min(-dy, 0), max(-dx, 0) : w + min(-dx, 0)]
 
 
-def small_component_mask(binary: np.ndarray, min_size: int) -> np.ndarray:
+def small_component_mask(binary: np.ndarray, min_size: int, rows: int = _ROWS) -> np.ndarray:
     """
-    Return the pixels that belong to 8-connected components of `binary`
-    strictly smaller than `min_size`.
+    Return the pixels that belong to 8-connected components of `binary` strictly smaller than `min_size`.
+
+    Works on bands of rows, because the labels of a whole 60-megapixel image would need 3 GB. A small
+    component is at most `min_size - 1` rows high, so with that many extra rows above and below, every
+    one that touches the band is seen completely. What reaches the edge of the band may go on outside it
+    and is left to the neighbouring band.
+    """
+    height = binary.shape[0]
+    if min_size <= 1:
+        return np.zeros(binary.shape, dtype=bool)
+    out = np.zeros(binary.shape, dtype=bool)
+    for top in range(0, height, rows):
+        bottom = min(height, top + rows)
+        first, last = max(0, top - min_size), min(height, bottom + min_size)
+        found = _small_components(binary[first:last], min_size, cut_above=first > 0, cut_below=last < height)
+        out[top:bottom] = found[top - first:bottom - first]
+    return out
+
+
+def _small_components(binary: np.ndarray, min_size: int, cut_above: bool, cut_below: bool) -> np.ndarray:
+    """
 
     Bounded label propagation instead of scipy/opencv, so the backend keeps
     its dependency set.  A component of size s converges in at most s-1
@@ -267,11 +286,11 @@ def small_component_mask(binary: np.ndarray, min_size: int) -> np.ndarray:
     under the 8-neighbourhood, which a partially-propagated fragment of a
     bigger blob never is.  Large components can therefore never be removed.
     """
-    if min_size <= 1 or not binary.any():
+    if not binary.any():
         return np.zeros(binary.shape, dtype=bool)
 
     h, w = binary.shape
-    labels = np.where(binary, np.arange(h * w, dtype=np.int64).reshape(h, w) + 1, 0)
+    labels = np.where(binary, np.arange(h * w, dtype=np.int32).reshape(h, w) + 1, 0)
     scratch = np.zeros_like(labels)
 
     for _ in range(int(min_size)):
@@ -289,7 +308,7 @@ def small_component_mask(binary: np.ndarray, min_size: int) -> np.ndarray:
         _shift_into(scratch, labels, dy, dx)
         impure |= binary & (scratch != 0) & (scratch != labels)
 
-    bad_labels = np.unique(labels[impure])
+    bad_labels = np.unique(np.concatenate([labels[impure], labels[0] if cut_above else labels[0, :0], labels[-1] if cut_below else labels[0, :0]]))
 
     uniq, counts = np.unique(labels[binary], return_counts=True)
     candidates = uniq[counts < int(min_size)]

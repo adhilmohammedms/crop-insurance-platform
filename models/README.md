@@ -16,7 +16,7 @@ To try the scanning steps without the real weights, create two stand-ins. They o
 result is labelled as a test model:
 
 ```
-docker compose run --rm --no-deps -v ./models:/out model python make_test_model.py /out
+docker compose run --rm --no-deps --user 0:0 -v ./models:/out model python make_test_model.py /out
 ```
 
 The models are experimental. They were trained on fields in the USA and have not been checked on Indian crops. Paddy fields normally hold

@@ -14,6 +14,11 @@ def clean(value: Any) -> Any:
     return re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else value
 
 
+def long_text(value: Any) -> Any:
+    """Keeps line breaks and removes invisible control characters, which the database cannot store."""
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", value.replace("\r\n", "\n")).strip() if isinstance(value, str) else value
+
+
 def digits(value: Any) -> Any:
     return re.sub(r"[\s\-()]", "", value) if isinstance(value, str) else value
 
@@ -36,6 +41,7 @@ Name = Annotated[str, BeforeValidator(clean), AfterValidator(printable), Field(m
 Short = Annotated[str, BeforeValidator(clean), AfterValidator(printable), Field(min_length=1, max_length=60)]
 Phone = Annotated[str, BeforeValidator(digits), AfterValidator(phone_number)]
 Password = Annotated[str, Field(min_length=8, max_length=128)]
+Seen = Annotated[str, Field(min_length=1, max_length=64)]                       # the version of the evidence the officer looked at
 Outline = Annotated[List[Annotated[List[float], Field(min_length=2, max_length=2)]], Field(min_length=3, max_length=200)]
 
 
@@ -49,7 +55,7 @@ class FarmerLogin(Form):
 
 
 class OfficerLogin(Form):
-    officer_id: Annotated[str, BeforeValidator(clean), Field(min_length=1, max_length=40)]
+    officer_id: Annotated[str, BeforeValidator(clean), AfterValidator(printable), Field(min_length=1, max_length=40)]
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
@@ -88,6 +94,7 @@ class ScanForm(Form):
 
 class OfficerScanForm(ScanForm):
     file_id: uuid.UUID
+    ground_cm: Annotated[Optional[float], Field(ge=0.1, le=1000)] = None        # how much ground one pixel shows
 
 
 class ClaimForm(Form):
@@ -96,20 +103,20 @@ class ClaimForm(Form):
     crop: Short
     cause: Short
     damage_at: dt.datetime
-    description: Annotated[str, BeforeValidator(lambda v: v.strip() if isinstance(v, str) else v), Field(min_length=10, max_length=2000)]
+    description: Annotated[str, BeforeValidator(long_text), Field(min_length=10, max_length=2000)]
     files: Annotated[List[uuid.UUID], Field(max_length=12)]
     previous_code: Annotated[Optional[str], Field(max_length=24)] = None
 
 
 class ApproveForm(Form):
     amount: Annotated[int, Field(gt=0, le=10**13, description="paise")]
-    seen: Annotated[Optional[str], Field(max_length=64)] = None
+    seen: Seen
 
 
 class RejectForm(Form):
     reason_type: Short
-    reason_text: Annotated[str, Field(min_length=1, max_length=1000)]
-    seen: Annotated[Optional[str], Field(max_length=64)] = None
+    reason_text: Annotated[str, BeforeValidator(long_text), Field(min_length=1, max_length=1000)]
+    seen: Seen
 
 
 class PushForm(Form):

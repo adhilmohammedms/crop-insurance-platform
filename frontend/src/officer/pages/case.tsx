@@ -4,9 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, ApiError, newKey, upload } from "../../shared/api";
 import { date, dateTime, groupRupees, hectares, money, parseRupees, percent } from "../../shared/format";
-import { OutlineDialog, Photos, ScanResult } from "../../shared/pictures";
+import { LaterFailed, OutlineDialog, Photos, pickScan, ScanResult, WrongType } from "../../shared/pictures";
+import { useSession } from "../../shared/session";
 import type { ImageType, OfficerClaim } from "../../shared/types";
-import { Button, ChainBadge, Dialog, Load, message, Notice, PageHead, Select, StatusBadge, TextArea, TextInput, Tiles, useAction, useToast } from "../../shared/ui";
+import { Button, ChainBadge, Dialog, Experimental, Load, message, Notice, PageHead, Select, StatusBadge, TextArea, TextInput, Tiles, useAction, useToast } from "../../shared/ui";
 import { VerifyPanel } from "../../shared/verify";
 import { active, useClaim, useOptions } from "../data";
 import { SmallClaims } from "./lists";
@@ -35,6 +36,7 @@ function Case({ claim: c }: { claim: OfficerClaim }) {
       <div className="case">
         <div className="stack loose">
           {c.previous_code && <Notice look="calm">Corrected version of <Link className="code" to={`/claims/${c.previous_code}`}>{c.previous_code}</Link>, which was rejected.</Notice>}
+          {c.not_recorded && <NotRecorded claim={c} />}
           {c.corrected_by && <Notice look="calm">The farmer corrected this claim and sent it again as <Link className="code" to={`/claims/${c.corrected_by}`}>{c.corrected_by}</Link>.</Notice>}
           <section className="card stack">
             <h2>Claim</h2>
@@ -64,13 +66,30 @@ function Case({ claim: c }: { claim: OfficerClaim }) {
               <div><dt>Covered amount</dt><dd>{money(c.policy.sum_insured)}</dd></div><div><dt>Already paid</dt><dd>{money(c.policy.used)}</dd></div>
             </dl>
           </section>
-          {c.chain_state === "recorded" && <VerifyPanel area="officer" code={c.code} />}
+          <VerifyPanel area="officer" code={c.code} />
           {!!c.other_claims.length && <section className="stack"><h2>Other claims of this farmer</h2><SmallClaims claims={c.other_claims} /></section>}
         </div>
         <Decide claim={c} />
       </div>
       {c.status === "pending" && <button type="button" className="btn accent jump" onClick={() => document.getElementById("decide")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Scale size={20} aria-hidden />Decide</button>}
     </>
+  );
+}
+
+const REFUSED: Record<string, string> = {
+  DataChanged: "The stored data of this claim was changed after it was recorded. Press Verify below to see what. Nothing can be paid until it is repaired.",
+  OtherRecord: "The blockchain already holds a different claim with this number.",
+};
+function NotRecorded({ claim: c }: { claim: OfficerClaim }) {
+  const fresh = useFresh(c.code);
+  const again = useAction(async () => fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/record`, { method: "POST" })));
+  return (
+    <Notice look="bad">
+      <strong>{c.chain_state === "failed" ? "This claim could not be recorded on the blockchain." : "The new evidence could not be recorded on the blockchain."}</strong>{" "}
+      {REFUSED[c.not_recorded!] ?? `The blockchain refused it (${c.not_recorded}).`} The administrator should look at this. When the cause is repaired, record it again.
+      {!!again.error && <p style={{ marginTop: 6 }}><strong>{message(again.error)}</strong></p>}
+      <div style={{ marginTop: 8 }}><Button look="secondary" size="compact" busy={again.busy} onClick={() => again.start()}>Record again</Button></div>
+    </Notice>
   );
 }
 
@@ -81,12 +100,13 @@ function FloodPart({ claim: c }: { claim: OfficerClaim }) {
   const [adding, setAdding] = useState(false);
   const [marking, setMarking] = useState(false);
   const images = c.files.filter((f) => f.kind === "aerial");
+  const [ground, setGround] = useState("");
   const running = active(c);
-  const shown = running ?? c.scans.find((s) => s.state === "done") ?? c.scans[0];
+  const { shown, failed } = pickScan(c.scans);
   const image = images.find((f) => f.id === shown?.file_id) ?? images.at(-1);
   const open = c.status === "pending";
   const flood = c.cause === "flood";
-  const scan = useAction(async (outline: [number, number][] | null) => { setMarking(false); fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan`, { body: { file_id: image!.id, outline } })); });
+  const scan = useAction(async (outline: [number, number][] | null) => { setMarking(false); fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan`, { body: { file_id: image!.id, outline, ground_cm: ground.trim() ? Number(ground.replace(",", ".")) : null } })); });
   const stop = useAction(async () => fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan/stop`, { method: "POST" })));
   if (!flood) return (
     <section className="card stack">
@@ -100,6 +120,8 @@ function FloodPart({ claim: c }: { claim: OfficerClaim }) {
     <section className="card stack">
       <h2>Flood check</h2>
       {!images.length && <Notice look="calm"><strong>Needs manual assessment.</strong> There is no aerial image. If you have one from a drone or an aircraft, add it and the model measures the flooded part.</Notice>}
+      {image && <WrongType file={image} />}
+      <LaterFailed scan={failed} />
       {shown ? <ScanResult scan={shown} notes={false} /> : !!images.length && <p className="muted">The aerial image was not checked yet.</p>}
       {!!(scan.error || stop.error) && <Notice look="bad" live>{message(scan.error || stop.error)}</Notice>}
       {open && (
@@ -114,7 +136,9 @@ function FloodPart({ claim: c }: { claim: OfficerClaim }) {
           )}
         </div>
       )}
-      {image && <OutlineDialog picture={image} start={shown?.outline ?? null} open={marking} onClose={() => setMarking(false)} onSave={(o) => scan.start(o)} />}
+      {image && <OutlineDialog picture={image} start={shown?.outline ?? null} open={marking} onClose={() => setMarking(false)} onSave={(o) => scan.start(o)}>
+        <TextInput label="Size of one pixel on the ground, in centimetres (not required)" hint="From the flight plan of the drone. With it, the flooded area is also shown in hectares." inputMode="decimal" value={ground} onChange={(e) => setGround(e.target.value)} />
+      </OutlineDialog>}
       <AddAerial claim={c} open={adding} onClose={() => setAdding(false)} />
     </section>
   );
@@ -158,15 +182,16 @@ function AddAerial({ claim: c, open, onClose }: { claim: OfficerClaim; open: boo
 
 function Trigger({ claim: c }: { claim: OfficerClaim }) {
   const at = c.trigger.percent;
-  if (c.damage_percent == null) return <Notice look="calm"><strong>No measured percentage.</strong> This policy usually pays from {at}% damage. Please judge it yourself.</Notice>;
+  if (c.damage_percent == null) return c.checking ? <Notice look="wait"><strong>The flood check is running.</strong> This policy usually pays from {at}% damage.</Notice> : <Notice look="calm"><strong>No measured percentage.</strong> This policy usually pays from {at}% damage. Please judge it yourself.</Notice>;
   return (
     <div className="stack tight">
-      <div className="row between"><strong>{percent(c.damage_percent)} flooded</strong><span className={`badge ${c.trigger.reached ? "ok" : "wait"}`}>{c.trigger.reached ? "Limit reached" : "Below the limit"}</span></div>
+      <div className="row between"><span className="row" style={{ gap: 8 }}><strong>{percent(c.damage_percent)} flooded</strong><Experimental /></span><span className={`badge ${c.trigger.reached ? "ok" : "wait"}`}>{c.trigger.reached ? "Limit reached" : "Below the limit"}</span></div>
       <div className="trigger-bar" role="img" aria-label={`${percent(c.damage_percent)} flooded, the limit of this policy is ${at}%`}>
         <span className={`mark ${at > 60 ? "end" : ""}`} style={{ left: `${at}%` }}><span>{at}% limit</span></span>
         <div className="bar" style={{ "--fill": "var(--water)" } as React.CSSProperties}><i style={{ width: `${c.damage_percent}%` }} /></div>
       </div>
-      <p className="small muted">Only for orientation, from an experimental model. {percent(c.damage_percent)} of the covered amount is {money(Math.round((c.policy.sum_insured * c.damage_percent) / 10000) * 100)}.</p>
+      {c.test_model && <Notice look="warn"><strong>Test model.</strong> This number means nothing.</Notice>}
+      <p className="small muted">Only for orientation, from an experimental model. This share of the covered amount would be {money(Math.round((c.policy.sum_insured * c.damage_percent) / 10000) * 100)}.</p>
     </div>
   );
 }
@@ -201,13 +226,24 @@ function Decide({ claim: c }: { claim: OfficerClaim }) {
   return <OpenDecision claim={c} />;
 }
 
+type Typed = { mode: "approve" | "reject" | ""; amount: string; reason: string; text: string };
+const NOTHING: Typed = { mode: "", amount: "", reason: "", text: "" };
+/** What the officer typed survives a reload or a login that ran out, for this officer and in this window. */
+function useKept(code: string): [Typed, (change: Partial<Typed>) => void, () => void] {
+  const name = `decision:${useSession<{ id: string }>().user?.id}:${code}`;
+  const [typed, setTyped] = useState<Typed>(() => { try { return { ...NOTHING, ...JSON.parse(sessionStorage.getItem(name) ?? "{}") }; } catch { return NOTHING; } });
+  const set = (change: Partial<Typed>) => setTyped((old) => {
+    const next = { ...old, ...change };
+    try { sessionStorage.setItem(name, JSON.stringify(next)); } catch { /* only kept while the page is open */ }
+    return next;
+  });
+  return [typed, set, () => { try { sessionStorage.removeItem(name); } catch { /* nothing was kept */ } }];
+}
+
 function OpenDecision({ claim: c }: { claim: OfficerClaim }) {
   const options = useOptions().data;
   const fresh = useFresh(c.code);
-  const [mode, setMode] = useState<"approve" | "reject" | "">("");
-  const [amount, setAmount] = useState("");
-  const [reason, setReason] = useState("");
-  const [text, setText] = useState("");
+  const [{ mode, amount, reason, text }, set, forget] = useKept(c.code);
   const [sure, setSure] = useState(false);
   const [problem, setProblem] = useState<{ field?: string; message: string } | null>(null);
   // the officer decides on exactly what was on the screen when the confirmation opened
@@ -219,7 +255,7 @@ function OpenDecision({ claim: c }: { claim: OfficerClaim }) {
 
   const ask = () => {
     if (mode === "approve") {
-      if (!paise) return setProblem({ field: "amount", message: "Please enter an amount above zero." });
+      if (!paise) return setProblem({ field: "amount", message: amount.trim() && paise === null ? "Please type only the number, for example 1,50,000." : "Please enter an amount above zero." });
       if (paise > c.remaining) return setProblem({ field: "amount", message: `The amount is above the remaining coverage of ${money(c.remaining)}.` });
     } else {
       if (!reason) return setProblem({ field: "reason_type", message: "Please choose a reason." });
@@ -233,6 +269,7 @@ function OpenDecision({ claim: c }: { claim: OfficerClaim }) {
       const body = mode === "approve" ? { amount: paise, seen } : { reason_type: reason, reason_text: text.trim(), seen };
       fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/${mode}`, { body }));
       setSure(false);
+      forget();
     } catch (e) {
       if (e instanceof ApiError && !e.temporary) { setSure(false); setProblem({ field: e.field, message: e.message }); fresh(); } else throw e;
     }
@@ -248,13 +285,13 @@ function OpenDecision({ claim: c }: { claim: OfficerClaim }) {
         <dl className="lines"><div><dt>Can still be paid</dt><dd>{money(c.remaining)}</dd></div></dl>
         {running ? <Notice look="wait">The flood check is still running. You can decide when it is finished.</Notice> : c.chain_state === "failed" ? <Notice look="bad">This claim could not be recorded on the blockchain, so it cannot be decided.</Notice> : (
           <>
-            <Tiles legend="Decision" hideLegend name="decision" value={mode} onChange={setMode} width="8rem">{[{ value: "approve" as const, title: "Approve" }, { value: "reject" as const, title: "Reject" }]}</Tiles>
+            <Tiles legend="Decision" hideLegend name="decision" value={mode} onChange={(m) => set({ mode: m })} width="8rem">{[{ value: "approve" as const, title: "Approve" }, { value: "reject" as const, title: "Reject" }]}</Tiles>
             {problem && !problem.field && <Notice look="bad" live>{problem.message}</Notice>}
-            {mode === "approve" && <TextInput label="Amount to pay" before="₹" inputMode="decimal" autoComplete="off" placeholder="50,000" value={amount} onChange={(e) => setAmount(groupRupees(e.target.value))} error={at("amount")} hint={`At most ${money(c.remaining)}`} />}
+            {mode === "approve" && <TextInput label="Amount to pay" before="₹" inputMode="decimal" autoComplete="off" placeholder="50,000" value={amount} onChange={(e) => set({ amount: groupRupees(e.target.value) })} error={at("amount")} hint={`At most ${money(c.remaining)}`} />}
             {mode === "reject" && (
               <>
-                <Select label="Reason" empty="Choose a reason" options={Object.entries(options?.reasons ?? {})} value={reason} onChange={(e) => setReason(e.target.value)} error={at("reason_type")} />
-                <TextArea label="Explain it to the farmer" hint="The farmer reads this text and can correct the claim." maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} error={at("reason_text")} />
+                <Select label="Reason" empty="Choose a reason" options={Object.entries(options?.reasons ?? {})} value={reason} onChange={(e) => set({ reason: e.target.value })} error={at("reason_type")} />
+                <TextArea label="Explain it to the farmer" hint="The farmer reads this text and can correct the claim." maxLength={1000} value={text} onChange={(e) => set({ text: e.target.value })} error={at("reason_text")} />
               </>
             )}
             {mode && <Button type="submit" size="big" look={mode === "approve" ? "primary" : "danger"} block>{mode === "approve" ? "Check the payment" : "Reject this claim"}</Button>}

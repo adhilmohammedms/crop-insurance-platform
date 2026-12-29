@@ -1,5 +1,5 @@
 import { Download, MoveHorizontal, RotateCcw, X } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { percent } from "./format";
 import type { Picture, Scan } from "./types";
 import { Button, Dialog, Experimental, Notice } from "./ui";
@@ -60,6 +60,21 @@ export function Compare({ before, after, width, height }: { before: string; afte
 
 /* ---------------------------------------------------------------- flood result */
 
+const TYPE = { infrared: "an infrared image", colour: "an image with normal colours" };
+export const WrongType = ({ file, onChange, busy }: { file: Picture; onChange?: () => void; busy?: boolean }) => file.wrong_type && file.image_type ? (
+  <Notice look="warn" live>
+    <strong>Please check the kind of picture.</strong> You chose {TYPE[file.image_type]}, but this looks like {TYPE[file.image_type === "colour" ? "infrared" : "colour"]}. With the wrong kind the flood result is not usable.
+    {onChange && <> <button type="button" className="btn quiet compact flush" disabled={busy} onClick={onChange}>Change to {file.image_type === "colour" ? "infrared" : "normal colours"}</button></>}
+  </Notice>
+) : null;
+
+/** The check to show (one that is running, else the newest result) and a later one that did not work. */
+export function pickScan(scans: Scan[]): { shown?: Scan; failed?: Scan } {
+  const shown = scans.find((s) => s.state === "queued" || s.state === "running") ?? scans.find((s) => s.state === "done") ?? scans[0];
+  return { shown, failed: shown?.state === "done" && scans[0].state === "failed" ? scans[0] : undefined };
+}
+export const LaterFailed = ({ scan }: { scan?: Scan }) => scan ? <Notice look="warn"><strong>The last check did not work.</strong> {scan.message} You see the result of the check before it.</Notice> : null;
+
 export const Helper = () => <p className="small muted">This result only helps the insurance officer. It does not decide the claim. The model learned from fields in the USA, so it can be wrong on Indian crops.</p>;
 
 export function ScanProgress({ scan }: { scan: Scan }) {
@@ -68,7 +83,7 @@ export function ScanProgress({ scan }: { scan: Scan }) {
     <div className="stack tight" role="status">
       <div className="row between"><strong>{scan.state === "running" ? "Checking the image for flood…" : "Waiting for the flood check to start…"}</strong><span className="num">{Math.round(share * 100)}%</span></div>
       <div className="bar" style={{ "--fill": "var(--water)" } as React.CSSProperties}><i style={{ width: `${share * 100}%` }} /></div>
-      <p className="small muted">{scan.message ?? "This takes about 10 seconds to 2 minutes, depending on the size."}</p>
+      <p className="small muted">{scan.message ?? "This takes about 10 seconds to 5 minutes, depending on the size."}</p>
     </div>
   );
 }
@@ -100,6 +115,7 @@ export function ScanResult({ scan, notes = true }: { scan: Scan; notes?: boolean
       {notes && !!scan.notes?.length && (
         <ul className="stack tight">{scan.notes.map((n) => <li key={n.code}><Notice look={n.severity === "review" ? "warn" : "calm"}>{n.message}</Notice></li>)}</ul>
       )}
+      <div><a className="btn quiet compact flush" href={scan.map} download="flood-map.jpg"><Download size={18} aria-hidden />Save the flood map</a></div>
       <Helper />
     </div>
   );
@@ -109,7 +125,7 @@ export function ScanResult({ scan, notes = true }: { scan: Scan; notes?: boolean
 
 type Point = [number, number];
 
-export function OutlineDialog({ picture, start, open, onClose, onSave }: { picture: Picture; start: Point[] | null; open: boolean; onClose: () => void; onSave: (points: Point[] | null) => void }) {
+export function OutlineDialog({ picture, start, open, onClose, onSave, children }: { picture: Picture; start: Point[] | null; open: boolean; onClose: () => void; onSave: (points: Point[] | null) => void; children?: ReactNode }) {
   const [points, setPoints] = useState<Point[]>(start ?? []);
   const box = useRef<HTMLDivElement>(null);
   const moving = useRef<number | null>(null);
@@ -123,7 +139,7 @@ export function OutlineDialog({ picture, start, open, onClose, onSave }: { pictu
   return (
     <Dialog open={open} onClose={onClose} title="Mark the field" wide>
       <p>Tap the corners of the insured field, one after the other. Only the inside is counted then.</p>
-      <div className="marker" ref={box} style={{ aspectRatio: `${picture.width} / ${picture.height}`, maxWidth: `calc(52vh * ${picture.width / picture.height})` }}
+      <div className="marker" ref={box} style={{ aspectRatio: `${picture.width} / ${picture.height}`, maxWidth: `calc(${children ? 38 : 52}vh * ${picture.width / picture.height})` }}
         onPointerDown={(e) => { if (e.target === e.currentTarget || (e.target as Element).tagName === "polygon" || (e.target as Element).tagName === "svg") setPoints((p) => (p.length < 60 ? [...p, place(e)] : p)); }}
         onPointerMove={(e) => { if (moving.current !== null) { const p = place(e); setPoints((old) => old.map((q, i) => (i === moving.current ? p : q))); } }}
         onPointerUp={() => (moving.current = null)}>
@@ -146,6 +162,7 @@ export function OutlineDialog({ picture, start, open, onClose, onSave }: { pictu
         <Button look="quiet" icon={RotateCcw} disabled={!points.length} onClick={() => setPoints((p) => p.slice(0, -1))}>Undo last corner</Button>
         {points.length === 0 && <Button look="quiet" onClick={() => setPoints([[0.12, 0.12], [0.88, 0.12], [0.88, 0.88], [0.12, 0.88]])}>Start with a square</Button>}
       </div>
+      {children}
       <div className="actions">
         <Button look="secondary" onClick={() => onSave(null)}>Use the whole image</Button>
         <Button disabled={points.length < 3} onClick={() => onSave(points)}>Check this area</Button>

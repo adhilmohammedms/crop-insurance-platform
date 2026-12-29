@@ -12,7 +12,8 @@ test.beforeAll(async ({ officerSession }) => {
   const others = [await newFarmer(), await newFarmer()];
   [flood, plain, rejected] = await Promise.all([sendClaim(farmer, {}, 0.35), sendClaim(others[0]), sendClaim(others[1])]);
   await Promise.all([scanned(farmer, flood), recorded(farmer, flood), recorded(others[1], rejected)]);
-  const answer = await officerSession.post(`/api/officer/claims/${rejected}/reject`, { data: { reason_type: "photos_unclear", reason_text: "The photo is too dark. Please take a new one in daylight." } });
+  const { evidence_version: seen } = await (await officerSession.get(`/api/officer/claims/${rejected}`)).json();
+  const answer = await officerSession.post(`/api/officer/claims/${rejected}/reject`, { data: { seen, reason_type: "photos_unclear", reason_text: "The photo is too dark. Please take a new one in daylight." } });
   expect(answer.status()).toBe(200);
   rejectedFarmer = others[1];
 });

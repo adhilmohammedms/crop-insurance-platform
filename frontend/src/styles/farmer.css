@@ -65,6 +65,8 @@
 .pick .drop:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 .pick .drop:only-child { grid-column: 1 / -1; }
 .pick .drop svg { color: var(--field-600); }
+.unfinished { background: var(--marigold-100); border-color: #ecd08c; }
+.unfinished.refused { background: var(--bad-bg); border-color: var(--bad); }
 .uploads { display: grid; gap: var(--s2); }
 .upload { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: var(--s3); align-items: center; padding: var(--s2); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
 .upload img, .upload .blank { width: 64px; height: 64px; object-fit: cover; border-radius: 9px; background: var(--calm-bg); display: grid; place-items: center; }

@@ -101,4 +101,7 @@ def mark_read(db: Session, user: User) -> Response:
 
 def as_utc(moment: dt.datetime) -> dt.datetime:
     from ..config import IST
-    return (moment if moment.tzinfo else moment.replace(tzinfo=IST)).astimezone(dt.timezone.utc).replace(microsecond=0)
+    try:
+        return (moment if moment.tzinfo else moment.replace(tzinfo=IST)).astimezone(dt.timezone.utc).replace(microsecond=0)
+    except (OverflowError, ValueError) as exc:              # the year 1 or 9999
+        raise AppError(422, "check_form", "Please check the date.", "damage_at") from exc

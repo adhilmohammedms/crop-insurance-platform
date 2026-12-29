@@ -6,7 +6,7 @@ import {
   type SelectHTMLAttributes, type TextareaHTMLAttributes,
 } from "react";
 import { Link, useNavigate } from "react-router";
-import { ApiError } from "./api";
+import { ApiError, savedAnswers } from "./api";
 import { SmallField } from "./parcels";
 import type { ChainNote, Status } from "./types";
 
@@ -194,24 +194,28 @@ const listen = (change: () => void) => {
 export const useOnline = () => useSyncExternalStore(listen, () => navigator.onLine);
 
 export function OfflineBar({ children }: { children?: ReactNode }) {
-  return useOnline() ? null : <div className="offline-bar" role="status"><WifiOff size={18} aria-hidden />{children ?? "You are offline. Some information may be old."}</div>;
+  const online = useOnline();
+  const saved = useSyncExternalStore(savedAnswers.watch, savedAnswers.now);
+  if (online && !saved) return null;
+  return <div className="offline-bar" role="status"><WifiOff size={18} aria-hidden />{online ? "The server does not answer right now. You see what was saved last." : children ?? "You are offline. Some information may be old."}</div>;
 }
 
 /* ---------------------------------------------------------------- toasts */
 
-const ToastContext = createContext<(text: string) => void>(() => {});
+type Toast = (text: string, look?: "ok" | "bad") => void;
+const ToastContext = createContext<Toast>(() => {});
 export const useToast = () => useContext(ToastContext);
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<{ id: number; text: string }[]>([]);
-  const add = useCallback((text: string) => {
+  const [items, setItems] = useState<{ id: number; text: string; look: "ok" | "bad" }[]>([]);
+  const add = useCallback<Toast>((text, look = "ok") => {
     const id = Date.now() + Math.random();
-    setItems((old) => [...old.slice(-2), { id, text }]);
-    setTimeout(() => setItems((old) => old.filter((t) => t.id !== id)), 4500);
+    setItems((old) => [...old.slice(-2), { id, text, look }]);
+    setTimeout(() => setItems((old) => old.filter((t) => t.id !== id)), look === "bad" ? 9000 : 4500);
   }, []);
   return (
     <ToastContext value={add}>
       {children}
-      <div className="toasts" role="status">{items.map((t) => <div className="toast" key={t.id}><CheckCircle2 size={20} aria-hidden />{t.text}</div>)}</div>
+      <div className="toasts" role="status">{items.map((t) => <div className="toast" key={t.id}>{t.look === "bad" ? <CircleAlert size={20} aria-hidden /> : <CheckCircle2 size={20} aria-hidden />}{t.text}</div>)}</div>
     </ToastContext>
   );
 }

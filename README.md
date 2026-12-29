@@ -51,7 +51,10 @@ sh scripts/tunnel.sh                                             macOS, Linux
 This shows a public HTTPS link and a QR code. Scan it, log in, and choose *Add to Home screen* in the browser menu to install the app. Then switch
 on notifications under *Account*. (iPhone: install it first, notifications only work in the installed app.)
 
-The link works while this computer is on. It is new after every start. Close it with `-Stop` or `--stop`.
+The link works while this computer is on. Close it with `-Stop` or `--stop`.
+
+**The link is new after every start.** For the phone that is a different website: an app installed from the old link no longer opens, and a claim
+that was not sent yet stays under the old address. So send open claims before you stop the link, and install the app again from the new one.
 
 ## A five-minute tour
 
@@ -61,13 +64,13 @@ The link works while this computer is on. It is new after every start. Close it 
 4. **Show that cheating is noticed.** Change an amount directly in the database:
 
    ```
-   docker compose exec db psql -U crop -c "update decisions set amount = 9900000 where claim_id = (select id from claims where code = 'CLM-2026-000001')"
+   docker compose exec db psql -U crop -c "update decisions set amount = 9900000 where claim_id = (select id from claims where number = 1)"
    ```
 
-   Open claim `CLM-2026-000001` as the officer and press *Verify*: "This record was changed!", with both values. (Amounts are stored in paise.) Put it back:
+   Open the approved claim that ends with `000001` as the officer and press *Verify*: "This record was changed!", with both values. (Amounts are stored in paise.) Put it back:
 
    ```
-   docker compose exec db psql -U crop -c "update decisions set amount = 6250000 where claim_id = (select id from claims where code = 'CLM-2026-000001')"
+   docker compose exec db psql -U crop -c "update decisions set amount = 6250000 where claim_id = (select id from claims where number = 1)"
    ```
 
 5. **Show that nothing is lost.** Switch the blockchain off with `docker compose stop chain`, send a claim, and it says "Waiting to be recorded".
@@ -113,9 +116,12 @@ flowchart LR
 | Messages of one part | `docker compose logs --tail 50 worker` |
 | New officer | `docker compose exec api python -m app.cli create-officer OFF-002 "Full Name"` |
 | New password | `docker compose exec api python -m app.cli reset-password farmer 5550001001` |
-| More test money for the insurer | `docker compose exec api python -m app.cli top-up 1000000` |
+| More test money for the insurer | `docker compose exec worker python -m app.cli top-up 1000000` |
 
 `docker compose down -v` deletes **all** data, including the blockchain.
+
+**Backup:** the database, the blockchain and the pictures belong together. Stop everything, then copy *all* volumes (`docker volume ls`, they start with
+`crop-insurance_`) and restore them together. If only one of them is replaced, the platform notices it, stops recording and paying, and says so to the officers.
 
 Settings can be put into a file called `.env`, see [.env.example](.env.example). With an NVIDIA graphics card, `scripts/start.ps1 -Gpu` or
 `scripts/start.sh --gpu` makes the flood check faster.
@@ -129,13 +135,16 @@ Settings can be put into a file called `.env`, see [.env.example](.env.example).
 | "Flood model is not installed" | Add the model files (see above), then `docker compose restart model` |
 | Very slow, or parts restart | Give Docker at least 6 GB: *Docker Desktop, Settings, Resources* |
 | The phone link does not open | Wait a minute, or run the script again for a new link |
+| "Blockchain stopped: wrong data" | The database and the blockchain are from different times or installations. Restore the volumes that belong together (see Backup) |
 
 ## What it cannot do
 
 - The flood model learned from fields in the **USA**. It has not been checked on Indian crops, and paddy normally stands in water, which it can take for a flood.
 - It only measures **flood**. Drought, pests, fire, storm and other damage always go to manual assessment.
 - It needs an **aerial** image at about 10 cm per pixel. Phone photos are evidence for the officer, no percentage is calculated from them.
+- *Verify* compares the claim, its pictures, the policy, the decision and the payment. Names and phone numbers are never written on the blockchain, so changes to them are not noticed.
 - The blockchain is private and has one node. It shows changes in the database, but whoever controls the server and all its keys could start a new chain.
+- An unsent claim is sent while the app is open. Phones do not let a website send in the background after it was closed.
 - The bank is simulated.
 
 ## Working on it

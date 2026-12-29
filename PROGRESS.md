@@ -11,8 +11,8 @@ Where the project stands, so that anyone (or a new session) can continue. The fu
 | 5 | Smart contracts, recording claims | done, tested on the real chain |
 | 6 | Approval, payment, rejection | done |
 | 7 | Status page, sending again, notifications | done |
-| 8 | Verify button, phone tests through the tunnel | Verify done, phone test through the tunnel open |
-| 9 | Full testing, separate review, polish, README | browser tests and layout checks done; separate review and README open |
+| 8 | Verify button, public phone link | done; still open: trying it on a physical phone |
+| 9 | Full testing, separate review, polish, README | done, see [docs/TEST_REPORT.md](docs/TEST_REPORT.md) |
 | 10 | Go online on AWS | not started, needs the owner's OK |
 
 ## Notes for whoever continues

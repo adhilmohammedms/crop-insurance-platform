@@ -1,12 +1,13 @@
 import { Bell, ClipboardList, Home, Megaphone, UserRound, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect } from "react";
-import { Link, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from "react-router";
+import { Link, NavLink, Outlet, Route, Routes, useLocation } from "react-router";
 import { Logo } from "../shared/parcels";
 import { GuestOnly, LoginNeeded, useSession } from "../shared/session";
 import type { FarmerInfo } from "../shared/types";
 import { Empty, LinkButton, OfflineBar, useToast } from "../shared/ui";
 import { useNotes } from "./data";
-import { DraftKeeper, openDraft } from "./drafts";
+import { inBackground, sendWaiting } from "./drafts";
 import { refreshPush } from "./push";
 import { AccountPage, AlertsPage } from "./pages/account";
 import { ClaimPage, ClaimsPage } from "./pages/claims";
@@ -84,19 +85,22 @@ function Frame({ form }: { form?: boolean }) {
   );
 }
 
-/** Goes on with claims that were waiting for the internet when the app was closed. */
+/** Goes on with claims that were waiting for the internet, and says what became of them. */
 function useBackground() {
   const { user } = useSession<FarmerInfo>();
   const toast = useToast();
-  const navigate = useNavigate();
+  const queries = useQueryClient();
   useEffect(() => {
     if (!user) return;
-    void refreshPush();
-    void DraftKeeper.all(user.id).then(async (drafts) => {
-      for (const d of drafts.filter((x) => x.send)) {
-        const keeper = await openDraft(user.id, d.slot, () => d);
-        keeper.onSent ??= (claim) => { toast(`Your claim ${claim.code} was sent.`); };
-      }
+    inBackground({
+      sent: (claim) => {
+        toast(`Your claim ${claim.code} was sent.`);
+        for (const key of ["home", "claims", "claim"]) void queries.invalidateQueries({ queryKey: [key] });
+      },
+      refused: () => toast("Your claim was not sent. Please open it on the home page.", "bad"),
     });
-  }, [user, toast, navigate]);
+    void refreshPush();
+    void sendWaiting(user.id);
+    return () => inBackground(null);
+  }, [user, toast, queries]);
 }

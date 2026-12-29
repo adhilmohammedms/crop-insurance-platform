@@ -19,8 +19,9 @@ from ..models import ChainJob, Claim, ClaimFile, Decision, Farmer, Policy, Produ
 from ..security import current_officer
 from ..services import claims as rules
 from ..services import files as store
-from ..services.chain import ChainDown, get_chain
-from .farmer import run_verify
+from ..services.chain import ChainDown, ChainMismatch, get_chain
+from ..services.verify import verify_claim
+from .farmer import mismatch, run_verify
 from .shared import mark_read, notification_list, save_upload, send_file, send_scan_image
 
 router = APIRouter(prefix="/api/officer", dependencies=[Depends(security.require_app_header)])
@@ -72,12 +73,14 @@ def system(officer: User = Depends(current_officer), db: Session = Depends(get_d
     """Is everything running? Shown as small status lights, loaded separately so it never slows a page."""
     waiting = db.scalar(select(func.count()).select_from(ChainJob).where(ChainJob.state == "waiting")) or 0
     chain, balance = "down", None
-    client = get_chain()
+    client, problem = get_chain(), None
     try:
         client.head()
         chain = "ready" if client.attach(db) else "starting"
         if chain == "ready":
             balance = client.insurer_balance()
+    except ChainMismatch as exc:
+        chain, problem = "mismatch", str(exc)
     except ChainDown:
         chain = "down"
     model = {"state": "down", "infrared": False, "colour": False}
@@ -86,7 +89,7 @@ def system(officer: User = Depends(current_officer), db: Session = Depends(get_d
         model = {"state": "ready", **health["models"]}
     except (httpx.HTTPError, ValueError, KeyError):
         pass
-    return {"chain": {"state": chain, "waiting": waiting, "insurer_balance": balance}, "model": model}
+    return {"chain": {"state": chain, "waiting": waiting, "insurer_balance": balance, "problem": problem}, "model": model}
 
 
 @router.get("/products/{code}")
@@ -128,13 +131,14 @@ def list_claims(status: Literal["pending", "approved", "rejected", "all"] = "pen
         like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(Claim.code.ilike(like), User.name.ilike(like), User.login.ilike(like)))
     total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
+    page = min(page, max(1, -(-total // size)))              # the last claim of the last page may just have been decided
     # oldest first while waiting, newest first once decided
     order = (Claim.submitted_at.asc(), Claim.number) if status == "pending" else (Claim.submitted_at.desc(), Claim.number.desc())
     rows = db.scalars(query.order_by(*order).offset((page - 1) * size).limit(size)).all()
     return {"total": total, "page": page, "pages": max(1, -(-total // size)), "claims": [
         {**views.claim_row(c), "status": c.status, "farmer_name": c.farmer.user.name, "farmer_code": c.farmer.code, "village": c.farmer.village,
          "warnings": sum(x["status"] == "warning" for x in c.evidence_checks), "photos": sum(f.kind == "photo" for f in c.files),
-         "trigger_percent": c.policy.trigger_bps / 100, "scan": (rules.active_scan(c) or rules.latest_scan(c)) is not None} for c in rows]}
+         "trigger_percent": c.policy.trigger_bps / 100} for c in rows]}
 
 
 def find_claim(db: Session, code: str) -> Claim:
@@ -166,6 +170,7 @@ def add_aerial(code: str, file: UploadFile = File(), image_type: str = Form(), c
                officer: User = Depends(current_officer), db: Session = Depends(get_db)) -> dict:
     if find_claim(db, code).status != "pending":
         raise rules.already_decided(find_claim(db, code))
+    store.check_space(db, officer.id)
     row = save_upload(db, file, "aerial", image_type, officer.id, client_key)      # slow part first, without holding the lock
     try:
         db.commit()
@@ -180,9 +185,7 @@ def add_aerial(code: str, file: UploadFile = File(), image_type: str = Form(), c
     except AppError:
         db.rollback()
         if row.claim_id is None:
-            db.delete(row)
-            db.commit()
-            store.remove_from_disk(row)
+            store.delete_file(db, row)
         raise
     if row.claim_id is None:
         row.claim_id = claim.id
@@ -205,7 +208,7 @@ def start_scan(code: str, form: schemas.OfficerScanForm, officer: User = Depends
         raise not_found("This picture")
     if rules.active_scan(claim):
         raise AppError(409, "scan_running", "A flood check is already running for this claim.")
-    rules.queue_scan(db, file, officer.id, form.outline)
+    rules.queue_scan(db, file, officer.id, form.outline, form.ground_cm / 100 if form.ground_cm else None)
     rules.audit(db, officer.id, "scan_started", claim, file=str(file.id))
     db.commit()
     db.expire_all()
@@ -229,10 +232,24 @@ def approve(code: str, form: schemas.ApproveForm, officer: User = Depends(curren
         chain = get_chain()
         if chain.attach(db):
             balance = chain.insurer_balance()
+            if verify_claim(db, find_claim(db, code), chain)["state"] == "changed":
+                raise AppError(409, "record_changed", "The stored data of this claim does not match the blockchain, so nothing can be paid. "
+                               "Press Verify to see what was changed.")
+    except ChainMismatch as exc:
+        raise mismatch(exc) from exc
     except ChainDown:
-        pass                         # the decision waits, and the contract checks the balance when it is back
+        pass                         # the decision waits, and the same checks are made when the chain is back
     claim = rules.approve(db, officer, code, form.amount, form.seen, balance)
     return views.claim_for_officer(db, claim)
+
+
+@router.post("/claims/{code}/record")
+def record_again(code: str, officer: User = Depends(current_officer), db: Session = Depends(get_db)) -> dict:
+    """The blockchain refused this claim or its new evidence. Try again after the cause was repaired."""
+    rules.try_again(db, officer, rules.lock_claim(db, code))
+    db.commit()
+    db.expire_all()
+    return views.claim_for_officer(db, find_claim(db, code))
 
 
 @router.post("/claims/{code}/reject")

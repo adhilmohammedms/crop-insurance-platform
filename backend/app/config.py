@@ -38,18 +38,21 @@ class Settings(BaseSettings):
     officer_session_hours: int = 8
     login_window_minutes: int = 15
     login_max_failures: int = 5            # per account and device address
-    login_max_failures_account: int = 20   # per account, from anywhere
+    login_max_failures_account: int = 20   # per account, from addresses that never logged in to it
     login_max_failures_address: int = 40   # per device address, any account
     register_max_per_hour: int = 20        # per device address
 
     # uploads
     max_photo_mb: int = 20
     max_aerial_mb: int = 100
-    max_photo_megapixels: int = 80
+    max_photo_megapixels: int = 80         # JPG, which phones make
+    max_other_photo_megapixels: int = 40   # PNG, WEBP and TIFF need much more memory to open
     max_aerial_megapixels: int = 60
     max_photos: int = 8
-    max_open_uploads: int = 40             # unattached files per farmer
-    draft_file_hours: int = 72
+    max_open_uploads: int = 40             # pictures of one person that belong to no claim yet
+    max_open_upload_mb: int = 400
+    min_free_disk_mb: int = 1024
+    draft_file_hours: int = 24 * 30
 
     # insurance rules
     claim_window_days: int = 30            # how long after the end of a policy a claim can be sent
@@ -59,6 +62,9 @@ class Settings(BaseSettings):
     demo_data: bool = True
 
     push_contact: str = "mailto:admin@example.com"
+    # the notification services of Chrome, Edge, Firefox and Safari; nothing is ever sent anywhere else
+    push_hosts: tuple[str, ...] = ("fcm.googleapis.com", "push.services.mozilla.com", "push.apple.com", "notify.windows.com")
+    max_push_devices: int = 10
 
     def secret(self, name: str) -> str:
         return (self.secrets_dir / name).read_text(encoding="utf-8").strip()
@@ -74,8 +80,12 @@ class Settings(BaseSettings):
 
     @cached_property
     def chain_keys(self) -> dict:
-        """admin, recorder and decider keys plus the seed the farmers' accounts are derived from."""
-        return json.loads(self.secret("chain_keys.json"))
+        """
+        The worker has the admin, recorder and decider keys. The API only has the seed from which the
+        farmers' account addresses are derived, so it can read the chain but never write to it.
+        """
+        everything = self.secrets_dir / "chain_keys.json"
+        return json.loads(self.secret("chain_keys.json" if everything.exists() else "farmer_seed.json"))
 
 
 @lru_cache

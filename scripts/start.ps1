@@ -9,7 +9,18 @@ if ($Gpu) { $files += @("-f", "docker-compose.gpu.yml") }
 if (-not (Test-Path "models\flood_infrared.onnx")) { Write-Host "Note: the flood model files are missing, so flood checks will not run. See models\README.md" -ForegroundColor Yellow }
 docker compose @files up -d --build
 if ($LASTEXITCODE -ne 0) { Write-Host "Starting did not work. The lines above say why." -ForegroundColor Red; exit 1 }
-$port = if ($env:PORT) { $env:PORT } else { "8080" }
+# the port from .env, like docker compose does it
+$port = $env:PORT
+if (-not $port -and (Test-Path ".env")) { $port = (Select-String -Path ".env" -Pattern '^PORT=["\s]*(\d+)' | Select-Object -Last 1).Matches.Groups[1].Value }
+if (-not $port) { $port = "8080" }
+Write-Host "Waiting until the website answers ..."
+$ready = $false
+for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
+    docker compose exec -T web wget -qO /dev/null http://127.0.0.1/api/public/health *> $null
+    $ready = $LASTEXITCODE -eq 0
+    if (-not $ready) { Start-Sleep 2 }
+}
+if (-not $ready) { Write-Host "The website does not answer yet. Look at: docker compose logs api" -ForegroundColor Yellow; exit 1 }
 Write-Host ""
 Write-Host "Farmer portal:  http://localhost:$port" -ForegroundColor Green
 Write-Host "Officer portal: http://localhost:$port/officer/" -ForegroundColor Green

@@ -6,7 +6,12 @@ const timeFormat = new Intl.DateTimeFormat("en-IN", { ...zone, hour: "numeric", 
 
 /** paise → ₹1,50,000 */
 export const money = (paise: number) => (paise % 100 ? exact : whole).format(paise / 100);
-export const percent = (value: number) => `${value.toFixed(value < 10 && value % 1 ? 1 : value % 1 >= 0.05 ? 1 : 0)}%`;
+/** Rounded down, so that 19.97% never looks as if a limit of 20% was reached. */
+export function percent(value: number): string {
+  const shown = Math.floor(value * 10 + 1e-6) / 10;
+  if (value > 0 && shown === 0) return "under 0.1%";
+  return `${Number.isInteger(shown) ? shown : shown.toFixed(1)}%`;
+}
 export const date = (iso: string) => dateFormat.format(new Date(iso.length === 10 ? iso + "T12:00:00+05:30" : iso)).replace("Sept", "Sep");
 export const time = (iso: string) => timeFormat.format(new Date(iso)).toUpperCase();
 export const dateTime = (iso: string) => `${date(iso)}, ${time(iso)}`;
@@ -40,7 +45,9 @@ export function parseRupees(text: string): number | null {
   const plain = text.replace(/[₹,\s]/g, "");
   return /^\d{1,11}(\.\d{1,2})?$/.test(plain) ? Math.round(parseFloat(plain) * 100) : null;
 }
+/** Commas while typing. Anything that is not a plain amount stays as it was typed, so that it can be corrected instead of being misread. */
 export function groupRupees(text: string): string {
+  if (!/^[\d,\s₹]{0,24}(\.\d{0,2})?$/.test(text) || text.replace(/\D/g, "").length > 13) return text;
   const [head, tail] = text.replace(/[^\d.]/g, "").split(".");
   const grouped = head ? new Intl.NumberFormat("en-IN").format(Number(head.slice(0, 11))) : "";
   return tail === undefined ? grouped : `${grouped || "0"}.${tail.slice(0, 2)}`;

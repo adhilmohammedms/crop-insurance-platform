@@ -87,7 +87,7 @@ jobs:
         with: { node-version: 24, cache: npm, cache-dependency-path: e2e/package-lock.json }
       - run: npm ci --no-audit --no-fund
       - run: npx tsc --noEmit
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - run: node stack.mjs up
       - run: npx playwright test
       - name: the start command of the README

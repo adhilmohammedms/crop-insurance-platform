@@ -5,7 +5,7 @@ import type { ClaimRow, FarmerInfo, Note, OfficerClaim, OfficerRow, Options, Plo
 const get = <T,>(path: string) => ({ signal }: { signal: AbortSignal }) => api<T>(path, { signal });
 
 export type Overview = { products: (Product & { policies: number; farmers: number; insured: number; open_claims: number })[]; claims: { pending: number; approved: number; rejected: number }; paid: number };
-export type SystemState = { chain: { state: "ready" | "starting" | "down"; waiting: number; insurer_balance: number | null }; model: { state: "ready" | "down"; infrared: boolean; colour: boolean } };
+export type SystemState = { chain: { state: "ready" | "starting" | "down" | "mismatch"; waiting: number; insurer_balance: number | null; problem: string | null }; model: { state: "ready" | "down"; infrared: boolean; colour: boolean } };
 export type ProductPage = { product: Product; policies: (Policy & { farmer: FarmerInfo; claims: number; open_claims: number })[] };
 export type FarmerPage = { farmer: FarmerInfo; plots: Plot[]; policies: Policy[]; claims: ClaimRow[] };
 

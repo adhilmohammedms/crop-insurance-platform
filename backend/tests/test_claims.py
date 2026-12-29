@@ -2,11 +2,16 @@ import datetime as dt
 import io
 import threading
 import uuid
+from pathlib import Path
 
+import numpy as np
 import pytest
+from app.config import get_settings
+from app.main import app
 from app.models import Claim, ClaimFile, Policy
 from app.services import files as store
-from conftest import Farmer, aerial, claim_row, days_back, error, photo, settle
+from conftest import HEADERS, ROOT, Farmer, aerial, claim_row, days_back, error, photo, settle
+from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import func, select
 
@@ -126,9 +131,61 @@ def test_bad_files_are_refused_and_leave_nothing_behind(farmer, data, status, co
 
 
 def test_too_many_pixels(farmer):
-    big = io.BytesIO()
-    Image.new("1", (12_000, 12_000)).save(big, "PNG")                                # small file, 144 megapixels
-    assert error(farmer.upload(big.getvalue(), expect=422))["code"] == "image_too_large"
+    for size in ((12_000, 12_000), (7_000, 6_000)):                                  # small files: 144 megapixels, and 42 that are not a JPG
+        big = io.BytesIO()
+        Image.new("1", size).save(big, "PNG")
+        assert error(farmer.upload(big.getvalue(), expect=422))["code"] == "image_too_large"
+
+
+def test_a_repeated_send_with_other_content_is_not_swallowed(farmer):
+    """The first answer got lost, the farmer corrects something and sends again."""
+    form = farmer.claim_form()
+    code = farmer.post("/claims", 201, json=form)["code"]
+    assert farmer.post("/claims", 201, json=form)["code"] == code                    # exactly the same: fine
+    for change in ({"description": "Only a corner of the field is under water."}, {"damage_at": days_back(3)}, {"crop": "maize"},
+                   {"files": [*form["files"], farmer.upload()["id"]]}):
+        answer = error(farmer.post("/claims", 409, json={**form, **change}))
+        assert answer["code"] == "already_sent" and answer["claim"] == code
+
+
+def test_a_missing_picture_is_named(farmer):
+    kept, gone = farmer.upload()["id"], farmer.upload()["id"]
+    farmer.call("DELETE", f"/files/{gone}", 204)
+    answer = error(farmer.claim(422, files=[kept, gone]))
+    assert answer["code"] == "file_missing" and answer["missing"] == [gone]
+
+
+def test_somebody_else_logged_in_on_the_same_phone(farmer):
+    """The app says for whom it sends. Another farmer's login must not be used for it."""
+    other = Farmer()
+    me = other.get("/me")["farmer"]["id"]
+    farmer.http.headers["x-crop-farmer"] = me
+    for call in (lambda: farmer.claim(401, files=[str(uuid.uuid4())]), lambda: farmer.upload(expect=401), lambda: farmer.get("/home", 401)):
+        assert error(call())["code"] == "other_account"
+    farmer.http.headers["x-crop-farmer"] = farmer.http.get("/api/farmer/me", headers={"x-crop-farmer": ""}).json()["farmer"]["id"]
+    assert farmer.http.get("/api/farmer/home").headers["cache-control"] == "no-store"
+
+
+def test_damage_on_the_day_but_before_the_policy(officer):
+    person = Farmer(days_ago=0)
+    now = dt.datetime.now(dt.timezone.utc)
+    midnight = dt.datetime.combine(now.astimezone(store.IST).date(), dt.time.min, store.IST)
+    code = person.claim(damage_at=midnight.isoformat())["code"]
+    checks = {c["code"]: c["status"] for c in officer.get(f"/claims/{code}")["checks"]}
+    assert checks["before_policy"] == "warning" and "in_cover" not in checks
+
+
+@pytest.mark.parametrize("change", [{"damage_at": "0001-01-01T00:00:00+14:00"}, {"damage_at": "9999-12-31T23:59:59-12:00"}])
+def test_impossible_dates_get_a_normal_answer(farmer, change):
+    assert error(farmer.claim(422, **change))["field"] == "damage_at"
+
+
+def test_invisible_characters(farmer, officer):
+    claim = farmer.claim(description="Water\x00 stands\x07 in the field.\r\nSince Monday.")
+    assert claim["description"] == "Water stands in the field.\nSince Monday."
+    for answer in (farmer.get("/claims/CLM%00", 422), officer.get("/claims?q=%00", 422)):
+        assert error(answer)["code"] == "check_form"
+    officer.post("/login", 422, json={"officer_id": "OFF\x00", "password": "x"})
 
 
 def test_aerial_rules(farmer):
@@ -137,6 +194,68 @@ def test_aerial_rules(farmer):
     assert error(farmer.upload(grey.getvalue(), "aerial", 422, image_type="colour"))["code"] == "wrong_aerial_image"
     assert error(farmer.upload(aerial(), "aerial", 422))["code"] == "image_type_needed"
     farmer.upload(aerial(), "aerial", image_type="infrared")
+    exif = Image.Exif()
+    exif[0x010F] = "samsung"
+    assert error(farmer.upload(photo(exif=exif), "aerial", 422, image_type="colour"))["code"] == "phone_photo"      # never measured
+    farmer.upload(photo(exif=exif))
+    sideways = Image.Exif()
+    sideways[0x0112] = 6
+    turned = farmer.upload(photo(size=(640, 480), exif=sideways))
+    assert (turned["width"], turned["height"]) == (480, 640)
+
+
+@pytest.mark.parametrize("mode, fmt", [("RGB", "PNG"), ("RGBA", "PNG"), ("RGBA", "TIFF"), ("P", "PNG"), ("L", "PNG"), ("LA", "PNG"), ("I;16", "PNG"), ("CMYK", "TIFF"), ("RGB", "WEBP")])
+def test_previews_of_every_kind_of_picture(farmer, monkeypatch, mode, fmt):
+    """Large pictures are shrunk in bands to save memory. The preview must still look the same."""
+    x = np.linspace(20, 235, 4000).astype(np.uint8)
+    picture = Image.fromarray(np.broadcast_to(x, (3400, 4000)).copy())
+    data = io.BytesIO()
+    if mode == "I;16":
+        picture = Image.fromarray((np.broadcast_to(x, (3400, 4000)).astype(np.uint16) * 256))
+    else:
+        picture = picture.convert("RGB").convert(mode) if mode != "L" else picture
+    picture.save(data, fmt, **({"compression": "tiff_lzw"} if fmt == "TIFF" else {}))
+    monkeypatch.setattr(get_settings(), "max_photo_mb", 60)
+    monkeypatch.setattr(get_settings(), "max_aerial_mb", 60)
+    file = farmer.upload(data.getvalue())
+    shown = np.asarray(Image.open(io.BytesIO(farmer.get(f"/files/{file['id']}/preview").content)).convert("L")).astype(int)
+    assert shown.shape == (1360, 1600)
+    if mode not in ("I;16", "CMYK"):
+        assert abs(shown[700, ::100] - np.linspace(20, 235, 1600)[::100]).max() <= 6
+        assert np.ptp(shown[:, 800]) <= 6                                            # no visible seams between the bands
+
+
+def test_the_type_check_is_the_same_in_both_services(farmer):
+    here = Path(store.__file__).with_name("image_type.py").read_text(encoding="utf-8")
+    assert here == (ROOT / "model-service" / "engine" / "image_type.py").read_text(encoding="utf-8")
+    rng = np.random.default_rng(3)
+    base, other = (rng.random((64, 64)).repeat(8, 0).repeat(8, 1) for _ in range(2))
+    noise = lambda: rng.random((512, 512)) * 0.1  # noqa: E731
+    data = io.BytesIO()
+    Image.fromarray((np.dstack([other + noise(), base + noise(), base + noise()]) / 1.1 * 255).astype(np.uint8)).save(data, "PNG")
+    assert farmer.upload(data.getvalue(), "aerial", image_type="colour")["wrong_type"] is True          # known at once, before any flood check
+    assert farmer.upload(data.getvalue(), "aerial", image_type="infrared")["wrong_type"] is False
+
+
+def test_uploads_are_limited_before_anything_is_stored(farmer, monkeypatch):
+    visitor = Farmer.__new__(Farmer)
+    visitor.area, visitor.http = "farmer", TestClient(app, headers=HEADERS)
+    assert error(visitor.upload(photo(), expect=401))["code"] == "login_needed"
+
+    def endless(size):                                                               # no announced length
+        yield b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.jpg\"\r\n\r\n"
+        for _ in range(size // 65536):
+            yield b"0" * 65536
+    kind = {"content-type": "multipart/form-data; boundary=b"}
+    assert error(farmer.post("/files", 413, content=endless(8 * 1024 * 1024), headers=kind))["code"] == "file_too_large"
+    assert error(farmer.post("/claims", 413, content=endless(512 * 1024)))["code"] == "file_too_large"
+    farmer.upload()
+    with monkeypatch.context() as m:
+        m.setattr(get_settings(), "max_open_upload_mb", 0)
+        assert error(farmer.upload(expect=429))["code"] == "too_many_files"
+        m.setattr(get_settings(), "max_open_upload_mb", 400)
+        m.setattr(get_settings(), "min_free_disk_mb", 10**9)
+        assert error(farmer.upload(expect=503))["code"] == "storage_full"
 
 
 def test_previews_do_not_reveal_the_location_and_originals_are_untouched(farmer, db):

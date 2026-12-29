@@ -11,31 +11,38 @@ import json
 from typing import Iterable, Optional
 
 
+def canonical(data) -> str:
+    return json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
 def fingerprint(data) -> str:
-    text = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return "0x" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return "0x" + hashlib.sha256(canonical(data).encode("utf-8")).hexdigest()
 
 
-def photos_hash(files: Iterable[tuple[str, str]]) -> str:
-    """files: (kind, sha256 of the original file)"""
-    return fingerprint({"files": sorted([list(f) for f in files])})
+def photos_hash(files: Iterable) -> str:
+    """One entry per picture, see services/evidence.py. The order in which they were added does not matter."""
+    return fingerprint({"files": sorted((list(f) if isinstance(f, tuple) else f for f in files), key=canonical)})
 
 
 def account_hash(salt: str, name: str, number: str, bank_code: str) -> str:
     return fingerprint({"salt": salt, "name": name, "number": number, "bank": bank_code})
 
 
-def details_hash(salt: str, description: str, damage_at_iso: str, scan: Optional[dict]) -> str:
-    return fingerprint({"salt": salt, "description": description, "damage_at": damage_at_iso, "scan": scan})
+def details_hash(salt: str, description: str, damage_at_iso: str, scan: Optional[dict], sent_at_iso: Optional[str]) -> str:
+    """Claims from before December 2026 were fingerprinted without the moment of sending (sent_at_iso is None)."""
+    data = {"salt": salt, "description": description, "damage_at": damage_at_iso, "scan": scan}
+    return fingerprint({**data, "sent_at": sent_at_iso} if sent_at_iso else data)
 
 
 def reason_hash(salt: str, claim_code: str, reason: str) -> str:
     return fingerprint({"salt": salt, "claim": claim_code, "reason": reason})
 
 
-def sha256_file(path) -> str:
+def sha256_file(*paths) -> str:
+    """Of one file, or of several one after the other."""
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while chunk := handle.read(1 << 20):
-            digest.update(chunk)
+    for path in paths:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(1 << 20):
+                digest.update(chunk)
     return digest.hexdigest()

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .catalog import CAUSES, CROPS, REASONS
 from .config import IST
-from .models import BankTransaction, Claim, ClaimFile, Decision, Farmer, Plot, Policy, Product, Scan
+from .models import BankTransaction, ChainJob, Claim, ClaimFile, Decision, Farmer, Plot, Policy, Product, Scan
 from .services import claims as rules
 
 
@@ -56,9 +56,10 @@ def policy(p: Policy, used: int) -> dict:
 
 
 def policies(db: Session, rows: list[Policy]) -> list[dict]:
+    """A payment is shown only after the blockchain confirmed it. The limit for a new one also counts those on their way."""
     used = dict(db.execute(
         select(Claim.policy_id, func.sum(Decision.amount)).join(Decision, Decision.claim_id == Claim.id)
-        .where(Decision.kind == "approve", Claim.policy_id.in_([p.id for p in rows])).group_by(Claim.policy_id)).all()) if rows else {}
+        .where(Claim.status == "approved", Claim.policy_id.in_([p.id for p in rows])).group_by(Claim.policy_id)).all()) if rows else {}
     return [policy(p, int(used.get(p.id) or 0)) for p in rows]
 
 
@@ -66,7 +67,7 @@ def file(f: ClaimFile, area: str) -> dict:
     base = f"/api/{area}/files/{f.id}"
     return {
         "id": str(f.id), "kind": f.kind, "image_type": f.image_type, "width": f.width, "height": f.height, "size": f.size,
-        "taken_at": stamp(f.taken_at), "has_location": f.latitude is not None,
+        "taken_at": stamp(f.taken_at), "has_location": f.latitude is not None, "wrong_type": rules.wrong_type(f),
         "preview": base + "/preview", "thumb": base + "/thumb", "original": base + "/original",
     }
 
@@ -105,6 +106,8 @@ def claim_row(c: Claim) -> dict:
         "plot_name": c.plot.name, "plot_code": c.plot.code, "policy_code": c.policy.code, "product_name": c.policy.product.name,
         "damage_at": stamp(c.damage_at), "submitted_at": stamp(c.submitted_at), "damage_percent": None if c.damage_bps is None else c.damage_bps / 100,
         "chain_state": c.chain_state, "amount": d.amount if d else None, "decided_at": stamp(d.chain_at) if d else None,
+        "checking": any(s.state in ("queued", "running") for s in c.scans),
+        "test_model": any(s.state == "done" and ((s.result or {}).get("model") or {}).get("test_model") for s in c.scans),
     }
 
 
@@ -134,8 +137,11 @@ def claim_detail(db: Session, c: Claim, area: str) -> dict:
 
 def claim_for_officer(db: Session, c: Claim) -> dict:
     out = claim_detail(db, c, "officer")
+    failed = db.scalar(select(ChainJob).where(ChainJob.claim_id == c.id, ChainJob.kind == "claim").order_by(ChainJob.id.desc()).limit(1)) \
+        if c.chain_state == "failed" else rules.failed_evidence(db, c) if c.status == "pending" else None
     out |= {
-        "status": c.status, "farmer": farmer(c.farmer, full_account=True), "checks": c.evidence_checks,
+        "status": c.status, "farmer": farmer(c.farmer, full_account=True), "checks": rules.current_checks(db, c),
+        "not_recorded": failed.error if failed else None,
         "evidence_version": rules.evidence_version(c), "account_number": c.account_number, "bank_code": c.bank_code,
         "trigger": {
             "percent": c.policy.trigger_bps / 100,

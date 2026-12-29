@@ -7,11 +7,11 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 from starlette.exceptions import HTTPException
 
-from .config import get_settings
 from .errors import AppError
+from .limits import RequestLimits
 from .routers import farmer, officer, shared
 
 log = logging.getLogger("api")
@@ -30,19 +30,12 @@ FIELD_MESSAGES = {
     "damage_at": "Please enter the date and time of the damage.",
     "amount": "Please enter an amount above zero.",
     "outline": "Please mark at least 3 corners of the field.",
+    "ground_cm": "Please enter how many centimetres one pixel shows, between 0.1 and 1000.",
+    "seen": "Please open the claim again before you decide.",
 }
 
 
-@app.middleware("http")
-async def limits_and_headers(request: Request, call_next):
-    limit = (get_settings().max_aerial_mb + 2) * 1024 * 1024 if "multipart/" in request.headers.get("content-type", "") else 256 * 1024
-    length = request.headers.get("content-length")
-    if length and length.isdigit() and int(length) > limit:
-        return JSONResponse(AppError(413, "file_too_large", f"This file is too large. The limit is {get_settings().max_aerial_mb} MB.").body(), 413)
-    response = await call_next(request)
-    response.headers.setdefault("Cache-Control", "no-store")
-    response.headers.setdefault("X-Content-Type-Options", "nosniff")
-    return response
+app.add_middleware(RequestLimits)
 
 
 @app.exception_handler(AppError)
@@ -61,8 +54,16 @@ async def bad_form(_: Request, exc: RequestValidationError):
 
 @app.exception_handler(HTTPException)
 async def http_error(_: Request, exc: HTTPException):
-    message = {404: "This page was not found.", 405: "This is not possible here."}.get(exc.status_code, "The request could not be handled.")
-    return JSONResponse(AppError(exc.status_code, "not_found" if exc.status_code == 404 else "bad_request", message).body(), exc.status_code)
+    code, message = {404: ("not_found", "This page was not found."), 405: ("bad_request", "This is not possible here."),
+                     413: ("file_too_large", "This file is too large.")}.get(exc.status_code, ("bad_request", "The request could not be handled."))
+    return JSONResponse(AppError(exc.status_code, code, message).body(), exc.status_code)
+
+
+@app.exception_handler(DataError)
+async def strange_text(_: Request, exc: DataError):
+    """For example an invisible character in an address, which the database cannot store or look for."""
+    log.warning("refused by the database: %s", exc.orig)
+    return JSONResponse(AppError(422, "check_form", "Please remove special characters and try again.").body(), 422)
 
 
 @app.exception_handler(OperationalError)

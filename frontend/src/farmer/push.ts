@@ -36,8 +36,8 @@ export async function removePush() {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) return;
   const target = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
   if (!target) return;
-  await api("/farmer/push/remove", { body: { endpoint: target.endpoint } }).catch(() => undefined);
-  await target.unsubscribe();
+  await api("/farmer/push/remove", { body: { endpoint: target.endpoint } });      // without internet this fails, and everything stays as it was
+  await target.unsubscribe().catch(() => undefined);
 }
 
 /** The phone keeps the subscription, the server may have lost it (or another farmer used this phone before). */

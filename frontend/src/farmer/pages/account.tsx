@@ -101,7 +101,7 @@ export function AccountPage() {
   const [asking, setAsking] = useState(false);
   const [drafts, setDrafts] = useState(0);
   useEffect(() => { void DraftKeeper.all(user!.id).then((d) => setDrafts(d.length)); }, [user]);
-  const leave = useAction(async () => { await removePush().catch(() => undefined); await signOut(); });
+  const leave = useAction(async () => { await removePush(); await signOut(); });
   const f = user!;
   return (
     <>
