@@ -1,0 +1,5 @@
+fastapi==0.170.1
+uvicorn==0.58.0
+numpy>=2.2,<3
+Pillow==12.3.0
+onnxruntime-gpu==1.30.0

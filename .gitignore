@@ -1,0 +1,44 @@
+# secrets and local-only files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+DEMO_LOGINS*
+/backups/
+/secrets/
+
+# model weights and dataset-derived files (licence does not allow sharing them)
+/models/*
+!/models/README.md
+*.onnx
+*.pt
+*.pth
+*.onnx.data
+
+# old project copy used as reference
+/.reference/
+
+# python / node / build output
+.venvs/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+node_modules/
+dist/
+coverage/
+/blockchain/cache/
+/blockchain/artifacts/
+/blockchain/coverage.json
+test-results/
+playwright-report/
+/e2e/.auth/
+/e2e/shots/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

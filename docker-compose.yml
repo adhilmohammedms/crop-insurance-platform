@@ -1,0 +1,157 @@
+# Crop insurance platform. Start everything with:  docker compose up -d --build
+# No settings are needed. Passwords and keys are created on the first start and stay in Docker volumes.
+name: crop-insurance
+
+x-backend: &backend
+  image: crop-insurance/backend
+  build: { context: ., dockerfile: backend/Dockerfile }
+  restart: unless-stopped
+  init: true
+  environment: &backend-env
+    CROP_DEMO_DATA: ${DEMO_DATA:-true}
+    CROP_PUSH_CONTACT: ${PUSH_CONTACT:-mailto:admin@example.com}
+  volumes:
+    - secrets:/run/crop/secrets:ro
+    - files:/data/files
+  logging: &logging { driver: json-file, options: { max-size: 5m, max-file: "3" } }
+
+services:
+  # ---- first start: makes passwords and keys, once
+  setup:
+    <<: *backend
+    user: "0:0"
+    restart: "no"
+    command: ["python", "-m", "app.bootstrap"]
+    environment:
+      DEMO_FARMER_PASSWORD: ${DEMO_FARMER_PASSWORD:-}
+      DEMO_OFFICER_PASSWORD: ${DEMO_OFFICER_PASSWORD:-}
+    volumes:
+      - secrets:/run/crop/secrets
+      - db-secret:/run/crop/db-secret
+      - chain-config:/run/crop/chain-config
+      - files:/data/files
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment: { POSTGRES_USER: crop, POSTGRES_DB: crop, POSTGRES_PASSWORD_FILE: /run/db-secret/db_password }
+    volumes:
+      - db-data:/var/lib/postgresql
+      - db-secret:/run/db-secret:ro
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U crop -h 127.0.0.1"], interval: 3s, timeout: 3s, retries: 40 }
+    mem_limit: 512m
+    logging: *logging
+
+  # ---- private blockchain: Hyperledger Besu, one validator, free transactions
+  chain:
+    image: hyperledger/besu:26.12.1
+    restart: unless-stopped
+    command:
+      - --data-path=/data
+      - --genesis-file=/config/genesis.json
+      - --node-private-key-file=/config/nodekey
+      - --min-gas-price=0
+      - --rpc-http-enabled
+      - --rpc-http-host=0.0.0.0
+      - --rpc-http-api=ETH,NET,WEB3
+      - --rpc-max-logs-range=0
+      - --host-allowlist=chain,localhost,127.0.0.1
+      # the consensus engine needs the peer layer switched on, but it only listens inside its own container
+      - --p2p-host=127.0.0.1
+      - --p2p-interface=127.0.0.1
+      - --discovery-enabled=false
+      - --logging=WARN
+    environment: { BESU_OPTS: -Xmx512m }
+    volumes:
+      - chain-data:/data
+      - chain-config:/config:ro
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8545 && printf 'GET /liveness HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -1 <&3 | grep -q 200"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 40s
+    mem_limit: 1200m
+    logging: *logging
+
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: ["sh", "-c", "python -m alembic upgrade head && python -m app.seed_data"]
+    depends_on: { db: { condition: service_healthy } }
+
+  api:
+    <<: *backend
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/public/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    mem_limit: 900m
+
+  worker:
+    <<: *backend
+    command: ["python", "-m", "app.worker"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD-SHELL", "[ $$(( $$(date +%s) - $$(stat -c %Y /tmp/worker-alive) )) -lt 120 ]"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+    stop_grace_period: 20s
+    mem_limit: 500m
+
+  # ---- fictional farmers and claims, only the first time
+  demo:
+    <<: *backend
+    restart: "no"
+    command: ["python", "-m", "app.demo"]
+    depends_on: { api: { condition: service_healthy }, worker: { condition: service_started } }
+
+  model:
+    image: crop-insurance/model
+    build: { context: model-service }
+    restart: unless-stopped
+    init: true
+    environment:
+      SCAN_VIEWS: ${SCAN_VIEWS:-2}
+    volumes:
+      - ./models:/models:ro
+      - files:/data/files
+    depends_on: { setup: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    mem_limit: 3g
+    logging: *logging
+
+  web:
+    image: crop-insurance/web
+    build: { context: ., dockerfile: frontend/Dockerfile }
+    restart: unless-stopped
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:80"]
+    depends_on: { api: { condition: service_healthy } }
+    mem_limit: 256m
+    logging: *logging
+
+  # ---- public HTTPS link for phones:  scripts/tunnel.ps1  or  scripts/tunnel.sh
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "--url", "http://web:8081"]
+    depends_on: { web: { condition: service_started } }
+    logging: *logging
+
+volumes:
+  secrets:
+  db-secret:
+  chain-config:
+  db-data:
+  chain-data:
+  files:

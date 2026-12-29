@@ -1,0 +1,67 @@
+# The only service that can be reached from outside. It serves both portals and passes /api on.
+{
+	admin off
+	auto_https off
+	servers {
+		protocols h1 h2c
+	}
+}
+
+(site) {
+	encode zstd gzip
+	request_body {
+		max_size 110MB
+	}
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy same-origin
+		Permissions-Policy "geolocation=(self), camera=(self), microphone=()"
+		?Content-Security-Policy "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000 {
+			# always overwritten here, so a visitor cannot pretend to be someone else
+			header_up X-Real-IP {args[0]}
+			header_up X-Forwarded-Proto {args[1]}
+			header_up -X-Forwarded-For
+			lb_try_duration 5s
+		}
+	}
+	handle {
+		root * /srv
+		@assets path /assets/* /fonts/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /assets/* /fonts/*
+		header @pages Cache-Control "no-cache"
+		@officer path /officer /officer/*
+		handle @officer {
+			try_files {path} /officer/index.html
+			file_server
+		}
+		handle {
+			try_files {path} /index.html
+			file_server
+		}
+	}
+	handle_errors {
+		@api path /api/*
+		handle @api {
+			header Content-Type application/json
+			respond `{"error":{"code":"server_busy","message":"The server is starting or busy. Please try again in a moment."}}` {err.status_code}
+		}
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}
+
+# on this computer and in the local network
+:80 {
+	import site {remote_host} {scheme}
+}
+
+# through the public HTTPS tunnel; this port is not published, only the tunnel container can reach it
+:8081 {
+	import site {header.CF-Connecting-IP} https
+}

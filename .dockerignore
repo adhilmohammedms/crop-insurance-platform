@@ -1,0 +1,12 @@
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/dist
+.git
+.reference
+.venvs
+models
+docs
+e2e
+blockchain/artifacts
+blockchain/cache

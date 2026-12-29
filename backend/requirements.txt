@@ -1,0 +1,23 @@
+# web
+fastapi==0.170.1
+uvicorn[standard]==0.58.0
+python-multipart==0.0.37
+pydantic-settings==2.16.4
+# database
+SQLAlchemy==2.0.59
+alembic==1.20.1
+psycopg[binary]==3.3.11
+# security
+argon2-cffi==25.1.0
+cryptography==51.0.1
+# blockchain
+web3==7.16.0
+# images (numpy only draws the demo pictures)
+numpy>=2.2,<3
+Pillow==12.3.0
+# phone notifications
+pywebpush==2.5.0
+httpx==0.28.1
+# QR code for the phone link
+segno==1.6.6
+tzdata==2026.6

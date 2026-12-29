@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stops secrets and personal data from being committed. Enable once per clone:
+#   git config core.hooksPath .githooks
+for py in python3 python py; do
+  if command -v "$py" >/dev/null 2>&1 && "$py" -c "import sys" >/dev/null 2>&1; then
+    exec "$py" scripts/check_secrets.py
+  fi
+done
+echo "Python is needed for the secret check." >&2
+exit 1
