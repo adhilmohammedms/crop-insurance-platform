@@ -1,6 +1,7 @@
 # Test report
 
-Last full run: 29 December 2026, on a Windows 11 laptop (16 GB RAM, RTX 3050) with Docker Desktop. The same tests run on GitHub after every push.
+Last full run: 1 January 2027, on GitHub (Ubuntu, Docker), where all tests run after every push. The run before it on a Windows 11 laptop (16 GB RAM, RTX 3050) with
+Docker Desktop was on 29 December 2026, before the home page and the fixes of the third review.
 No failing test was skipped or removed.
 
 | What | Tests | Result |
@@ -9,10 +10,10 @@ No failing test was skipped or removed.
 | API, worker and database, with a real PostgreSQL and a small test chain | 125 | passed |
 | Flood engine and its server | 16 | passed |
 | App logic: drafts, sending, money, dates | 20 | passed |
-| Browser, phone size (Chrome engine, 390 px) | 23 | passed |
-| Browser, desktop size (Chrome engine, 1440 px) | 19 | passed |
-| Browser, iPhone 15 (WebKit, the engine of Safari) | 19 | passed |
-| Every page at 360, 390, 768, 1024 and 1440 px: nothing sticks out, is cut off or too small to tap | 20 | passed |
+| Browser, phone size (Chrome engine, 390 px) | 25 | passed |
+| Browser, desktop size (Chrome engine, 1440 px) | 21 | passed |
+| Browser, iPhone 15 (WebKit, the engine of Safari) | 21 | passed |
+| Every page at 360, 390, 768, 1024 and 1440 px: nothing sticks out, is cut off or too small to tap | 21 | passed |
 | Blockchain and flood model switched off, worker killed during a payment | 2 | passed |
 
 The browser tests use the complete platform: real Besu blockchain, database, worker and web server. Only the flood model is a stand-in with a known answer.

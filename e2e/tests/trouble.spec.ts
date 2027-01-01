@@ -160,6 +160,7 @@ test("two farmers on one phone: nothing of the first is shown to or sent by the 
   await fillClaim(page);
   const second = await context.newPage();                                    // the first window stays open
   await second.goto("/account");
+  await expect(heading(second, "My account")).toBeVisible();                 // logged in, before the login runs out
   await context.clearCookies();                                              // the login of the first farmer ran out
   await second.goto("/login");
   await second.getByLabel("Mobile number").fill(other.phone);
