@@ -81,11 +81,10 @@ class Settings(BaseSettings):
     @cached_property
     def chain_keys(self) -> dict:
         """
-        The worker has the admin, recorder and decider keys. The API only has the seed from which the
-        farmers' account addresses are derived, so it can read the chain but never write to it.
+        Only the worker has these: admin, recorder, decider and the seed of the farmers' accounts. The API
+        has none, so it can read the chain but cannot sign anything.
         """
-        everything = self.secrets_dir / "chain_keys.json"
-        return json.loads(self.secret("chain_keys.json" if everything.exists() else "farmer_seed.json"))
+        return json.loads(self.secret("chain_keys.json")) if (self.secrets_dir / "chain_keys.json").exists() else {}
 
 
 @lru_cache

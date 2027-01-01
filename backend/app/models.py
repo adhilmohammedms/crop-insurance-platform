@@ -70,7 +70,7 @@ class Farmer(Base):
     account_name: Mapped[str] = mapped_column(String(80))
     account_number: Mapped[str] = mapped_column(String(20))
     bank_code: Mapped[str] = mapped_column(String(15))
-    wallet: Mapped[str] = mapped_column(String(42), unique=True)       # test-rupee account on the chain
+    wallet: Mapped[Optional[str]] = mapped_column(String(42), unique=True)     # test-rupee account, filled in by the worker with the first policy
     salt: Mapped[str] = mapped_column(String(64))                      # keeps fingerprints unguessable
     user: Mapped[User] = relationship(back_populates="farmer")
     plots: Mapped[list["Plot"]] = relationship(back_populates="farmer", order_by="Plot.number")

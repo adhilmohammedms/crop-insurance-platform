@@ -11,8 +11,17 @@ import json
 from typing import Iterable, Optional
 
 
+def _plain(data):
+    """-0.0 becomes 0.0, as PostgreSQL does it when the value is stored."""
+    if isinstance(data, dict):
+        return {key: _plain(value) for key, value in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [_plain(value) for value in data]
+    return 0.0 if isinstance(data, float) and data == 0 else data
+
+
 def canonical(data) -> str:
-    return json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(_plain(data), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def fingerprint(data) -> str:

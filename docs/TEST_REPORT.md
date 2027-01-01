@@ -6,9 +6,9 @@ No failing test was skipped or removed.
 | What | Tests | Result |
 |---|---|---|
 | Smart contracts (Hardhat) | 18 | passed |
-| API, worker and database, with a real PostgreSQL and a small test chain | 113 | passed |
+| API, worker and database, with a real PostgreSQL and a small test chain | 125 | passed |
 | Flood engine and its server | 16 | passed |
-| App logic: drafts, sending, money, dates | 18 | passed |
+| App logic: drafts, sending, money, dates | 20 | passed |
 | Browser, phone size (Chrome engine, 390 px) | 23 | passed |
 | Browser, desktop size (Chrome engine, 1440 px) | 19 | passed |
 | Browser, iPhone 15 (WebKit, the engine of Safari) | 19 | passed |
@@ -37,10 +37,14 @@ The browser tests use the complete platform: real Besu blockchain, database, wor
 | Amount above the cover, insurer's account too low | Refused. If the contract refuses later, the decision is taken back |
 | Expired policy, future date, too late, same claim twice | Refused with the reason |
 | Opening somebody else's claim or picture, or an officer page as a farmer | Refused |
-| Any of 29 stored values, or a picture on the disk, changed behind the platform's back | *Verify* shows which one |
+| 28 different changes to stored values, or a picture on the disk, changed behind the platform's back | *Verify* shows which one |
 | Edited claim, then new evidence added to make the edit official | The blockchain update is refused, nothing can be paid |
 | Blockchain replaced, or an old database restored | Recording and paying stop, the officers see why |
 | Restored database forgot a payment, another officer decides again | The old decision is taken from the blockchain, nothing is paid twice |
+| Blockchain lost its newest records, among them a payment (power cut) | Everything stops, one command writes them again, paid and announced once |
+| Blockchain refused a claim while new evidence was waiting | *Record again* works |
+| Bank account changed in the database after the payment was sent | The bank entry waits for the recorded account, other claims go on |
+| The worker finishes something while *Verify* is reading | No false alarm |
 | Guessing passwords | Limited, without locking out the real person |
 
 ## Flood model
@@ -67,6 +71,10 @@ experimental and the officer decides.
 Two reviewers who did not write the code checked the platform, one the server, contracts and payments, the other the apps, flood model and guides. They reported
 more than 50 points. Among the serious ones: a replaced blockchain was not noticed, *Verify* could be switched off by editing the database, unsent photos were lost after
 three days, and drafts could be mixed up on a shared phone. All serious ones were fixed, and tests for them were added.
+
+A third reviewer then checked only these fixes. No way to pay twice was found, but ten points were: among them two rare situations in which a claim was stuck for
+ever, and a secret in the public part of the server with which the test money of farmers could have been moved. All ten were fixed, with tests where
+a program can check them.
 
 ## Seen once and not explained
 

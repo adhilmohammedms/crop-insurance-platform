@@ -36,7 +36,7 @@ from .models import (
 from .security import now
 from .services import files as file_store
 from .services import push
-from .services.chain import ChainDown, ChainMismatch, ChainRefused, Receipt, Sent, get_chain
+from .services.chain import ChainDown, ChainMismatch, ChainRefused, Receipt, Sent, farmer_wallet, get_chain
 from .services.claims import audit, evidence_changed, notify, policy_end, policy_start
 from .services.evidence import Evidence, scan_files
 from .services.verify import verify_claim
@@ -53,11 +53,13 @@ CONFIRM_SECONDS = 12
 def next_chain_job(db: Session) -> Optional[ChainJob]:
     """
     A job whose transaction was already signed comes first, always. Otherwise the oldest job that does
-    not have to wait for an earlier one of the same claim or for the claim's policy.
+    not have to wait: the claim itself waits only for its policy, everything else of a claim waits for the
+    claim itself (which can be younger, after "Record again") and for what was asked before.
     """
     earlier, policy_job = aliased(ChainJob), aliased(ChainJob)
     blocked = or_(
-        exists().where(earlier.claim_id == ChainJob.claim_id, earlier.id < ChainJob.id, earlier.state == "waiting"),
+        and_(ChainJob.kind != "claim", exists().where(earlier.claim_id == ChainJob.claim_id, earlier.state == "waiting", earlier.id != ChainJob.id,
+                                                      or_(earlier.kind == "claim", earlier.id < ChainJob.id))),
         exists().where(and_(policy_job.kind == "policy", policy_job.state == "waiting", Claim.id == ChainJob.claim_id,
                             policy_job.policy_id == Claim.policy_id)),
     )
@@ -85,6 +87,7 @@ class Work:
         c, functions = self.claim, self.chain.contract("ClaimManager").functions
         if self.job.kind == "policy":
             p = self.policy
+            p.farmer.wallet = farmer_wallet(p.farmer.number)
             return self.chain.contract("PolicyRegistry").functions.registerPolicy(
                 p.code, p.product_code, p.plot.code, p.farmer.wallet, p.sum_insured, p.trigger_bps,
                 int(policy_start(p).timestamp()), int(policy_end(p).timestamp()))
@@ -111,9 +114,10 @@ class Work:
             if record is None:
                 return None
             if (record["product"], record["field_id"], record["farmer"].lower(), record["sum_insured"], record["trigger_bps"], record["start"], record["end"]) != (
-                    p.product_code, p.plot.code, p.farmer.wallet.lower(), p.sum_insured, p.trigger_bps,
+                    p.product_code, p.plot.code, farmer_wallet(p.farmer.number).lower(), p.sum_insured, p.trigger_bps,
                     int(policy_start(p).timestamp()), int(policy_end(p).timestamp())):
                 raise ChainRefused("OtherRecord")
+            p.farmer.wallet = farmer_wallet(p.farmer.number)
             return self._from_log("PolicyRegistry", "PolicyRegistered", p.code)
         c, record = self.claim, self.chain.read_claim(self.claim.code)
         if kind == "claim":
@@ -132,8 +136,9 @@ class Work:
             # Only new evidence may be added. If anything recorded was changed since, the change must not become official.
             evidence = Evidence(c, from_disk=True)
             match = evidence.match(record)
-            if not match.known or match.damage_bps != record["damage_bps"] or (evidence.photos_hash(), evidence.details_hash(), evidence.damage_bps) != (
-                    c.photos_hash, c.details_hash, c.damage_bps):
+            own = c.details_hash in (evidence.details_hash(), evidence.details_hash(with_time=False))      # the second one: queued before an update
+            if not match.known or match.damage_bps != record["damage_bps"] or not own or (evidence.photos_hash(), evidence.damage_bps) != (
+                    c.photos_hash, c.damage_bps):
                 raise ChainRefused("DataChanged")
             return Receipt(True, "", now()) if match.current else None
         d = self.decision
@@ -173,6 +178,8 @@ class Work:
 
     def finish(self, receipt: Receipt) -> None:
         db, job = self.db, self.job
+        if job.kind in ("approve", "reject") and self.decision.kind == "approve":      # after _adopt the two can differ
+            self._account_unchanged()
         job.state, job.done_at, job.error = "done", now(), None
         job.tx_hash, job.raw_tx = receipt.tx_hash or job.tx_hash, None
         if job.kind == "policy":
@@ -183,22 +190,40 @@ class Work:
         elif job.kind in ("approve", "reject"):
             self._decided(receipt)
 
+    def _account_unchanged(self) -> None:
+        """The bank entry must go to the account that was recorded with the claim. Otherwise it waits until that is repaired."""
+        claim, job = self.claim, self.job
+        if hashes.account_hash(claim.farmer.salt, claim.account_name, claim.account_number, claim.bank_code) == self.chain.read_claim(claim.code)["account_hash"]:
+            return
+        words = "the bank account of this claim was changed in the database after it was recorded. The bank payment waits until the recorded account is back"
+        if job.error != words[:300]:
+            notify(self.db, self.decision.officer_id, "refused", f"Claim {claim.code} needs your attention", f"The payment is not finished because {words}.", claim)
+        job.tx_hash = job.raw_tx = None                 # its result is found on the chain next time, and other claims go on meanwhile
+        self.db.commit()
+        raise ChainDown(words)
+
     def _decided(self, receipt: Receipt) -> None:
         db, claim, d = self.db, self.claim, self.decision
+        repeated = d.chain_tx is not None               # written again after the blockchain had lost it: the farmer knows already
         d.chain_tx, d.chain_at = receipt.tx_hash, receipt.at
         if d.kind == "approve":
             claim.status = "approved"
-            db.add(BankTransaction(
-                transaction_number=d.transaction_number, claim_id=claim.id, from_account="CropShield Insurance (demo)",
-                to_name=claim.account_name, to_account=claim.account_number, to_bank_code=claim.bank_code,
-                amount=d.amount, at=receipt.at, chain_tx=receipt.tx_hash))
+            bank = db.scalar(select(BankTransaction).where(BankTransaction.claim_id == claim.id)) or BankTransaction(claim_id=claim.id)
+            bank.transaction_number, bank.from_account = d.transaction_number, "CropShield Insurance (demo)"
+            bank.to_name, bank.to_account, bank.to_bank_code = claim.account_name, claim.account_number, claim.bank_code
+            bank.amount, bank.at, bank.chain_tx = d.amount, receipt.at, receipt.tx_hash
+            db.add(bank)
+        else:
+            claim.status = "rejected"
+        audit(db, None, "decision_recorded", claim, tx=receipt.tx_hash, kind=d.kind)
+        if repeated:
+            return
+        if d.kind == "approve":
             notify(db, claim.farmer_id, "approved", f"{rupees(d.amount)} paid for your claim",
                    f"Claim {claim.code} was approved. The money was sent to your account ending {claim.account_number[-4:]}.", claim)
         else:
-            claim.status = "rejected"
             notify(db, claim.farmer_id, "rejected", "Your claim was not approved",
                    f"Claim {claim.code} was rejected. Open it to see the reason and correct the form.", claim)
-        audit(db, None, "decision_recorded", claim, tx=receipt.tx_hash, kind=d.kind)
 
     REFUSALS = {
         "DataChanged": "the stored data of this claim no longer matches the blockchain. Press Verify to see what was changed",

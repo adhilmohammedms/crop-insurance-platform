@@ -21,7 +21,7 @@ from ..security import current_farmer
 from ..services import claims as rules
 from ..services import files as store
 from ..services import push
-from ..services.chain import ChainDown, ChainMismatch, farmer_wallet, get_chain
+from ..services.chain import ChainDown, ChainMismatch, get_chain
 from ..services.verify import verify_claim
 from .shared import as_utc, mark_read, notification_list, save_upload, send_file, send_scan_image
 
@@ -36,8 +36,7 @@ def create_farmer(db: Session, *, name: str, phone: str, password: str, village:
     db.execute(select(func.pg_advisory_xact_lock(func.hashtext("number:farmers"))))
     number = (db.scalar(select(func.max(Farmer.number))) or 0) + 1
     farmer = Farmer(user_id=user.id, number=number, code=f"FRM-{number:04d}", phone=phone, village=village, district=district, state=state,
-                    account_name=account_name, account_number=account_number, bank_code=bank_code, wallet=farmer_wallet(number),
-                    salt=security.make_salt())
+                    account_name=account_name, account_number=account_number, bank_code=bank_code, salt=security.make_salt())
     db.add(farmer)
     db.flush()
     db.refresh(user, ["farmer"])

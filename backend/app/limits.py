@@ -9,11 +9,11 @@ counted while they arrive, because a visitor can leave out or fake the announced
 from __future__ import annotations
 
 import re
-from http.cookies import CookieError, SimpleCookie
 
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
+from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 
 from .config import get_settings
@@ -29,13 +29,10 @@ def too_large(uploading: bool) -> AppError:
     return AppError(413, "file_too_large", f"This file is too large. The limit is {get_settings().max_aerial_mb} MB." if uploading else "This is too much text.")
 
 
-def _logged_in(role: str, cookie_header: str) -> bool:
-    try:
-        cookie = SimpleCookie(cookie_header).get(COOKIES[role])
-    except CookieError:
-        return False
+def _logged_in(role: str, scope) -> bool:
+    cookie = HTTPConnection(scope).cookies.get(COOKIES[role])          # read in the same way as everywhere else
     with session_scope() as db:
-        return is_logged_in(db, role, cookie.value if cookie else None)
+        return is_logged_in(db, role, cookie)
 
 
 class RequestLimits:
@@ -57,7 +54,7 @@ class RequestLimits:
             return await refuse(too_large(bool(uploading)))
         if uploading:
             role = "farmer" if uploading[1].startswith("farmer") else "officer"
-            if not await run_in_threadpool(_logged_in, role, headers.get(b"cookie", "")):
+            if not await run_in_threadpool(_logged_in, role, scope):
                 return await refuse(AppError(401, "login_needed", "Please log in to continue."))
         arrived = 0
 

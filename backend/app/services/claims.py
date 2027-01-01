@@ -210,7 +210,7 @@ def wrong_type(file: ClaimFile) -> bool:
 
 def evidence_changed(db: Session, claim: Claim) -> None:
     """The worker compares the rows with the blockchain before it writes the new fingerprints there."""
-    if refresh_evidence(db, claim) and claim.status == "pending":
+    if refresh_evidence(db, claim) and claim.status == "pending" and claim.chain_state != "failed":      # "Record again" sends everything together
         db.add(ChainJob(kind="evidence", claim_id=claim.id))
 
 

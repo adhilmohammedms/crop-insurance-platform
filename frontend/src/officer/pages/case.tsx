@@ -95,18 +95,26 @@ function NotRecorded({ claim: c }: { claim: OfficerClaim }) {
 
 /* ---------------------------------------------------------------- flood check */
 
+/** null: nothing typed, undefined: not a usable number */
+function centimetres(text: string): number | null | undefined {
+  if (!text.trim()) return null;
+  const value = Number(/^\s*(\d+(?:[.,]\d+)?)\s*(?:cm)?\s*$/i.exec(text)?.[1].replace(",", "."));
+  return value >= 0.1 && value <= 1000 ? value : undefined;
+}
+
 function FloodPart({ claim: c }: { claim: OfficerClaim }) {
   const fresh = useFresh(c.code);
   const [adding, setAdding] = useState(false);
   const [marking, setMarking] = useState(false);
   const images = c.files.filter((f) => f.kind === "aerial");
   const [ground, setGround] = useState("");
+  const [groundError, setGroundError] = useState<string>();
   const running = active(c);
   const { shown, failed } = pickScan(c.scans);
   const image = images.find((f) => f.id === shown?.file_id) ?? images.at(-1);
   const open = c.status === "pending";
   const flood = c.cause === "flood";
-  const scan = useAction(async (outline: [number, number][] | null) => { setMarking(false); fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan`, { body: { file_id: image!.id, outline, ground_cm: ground.trim() ? Number(ground.replace(",", ".")) : null } })); });
+  const scan = useAction(async (outline: [number, number][] | null) => { setMarking(false); fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan`, { body: { file_id: image!.id, outline, ground_cm: centimetres(ground) ?? null } })); });
   const stop = useAction(async () => fresh(await api<OfficerClaim>(`/officer/claims/${c.code}/scan/stop`, { method: "POST" })));
   if (!flood) return (
     <section className="card stack">
@@ -136,8 +144,9 @@ function FloodPart({ claim: c }: { claim: OfficerClaim }) {
           )}
         </div>
       )}
-      {image && <OutlineDialog picture={image} start={shown?.outline ?? null} open={marking} onClose={() => setMarking(false)} onSave={(o) => scan.start(o)}>
-        <TextInput label="Size of one pixel on the ground, in centimetres (not required)" hint="From the flight plan of the drone. With it, the flooded area is also shown in hectares." inputMode="decimal" value={ground} onChange={(e) => setGround(e.target.value)} />
+      {image && <OutlineDialog picture={image} start={shown?.outline ?? null} open={marking} onClose={() => { setMarking(false); setGroundError(undefined); if (centimetres(ground) === undefined) setGround(""); }}
+        onSave={(o) => (centimetres(ground) === undefined ? setGroundError("Please type a number between 0.1 and 1000, for example 10.") : scan.start(o))}>
+        <TextInput label="Size of one pixel on the ground, in centimetres (not required)" hint="From the flight plan of the drone. With it, the flooded area is also shown in hectares." inputMode="decimal" error={groundError} value={ground} onChange={(e) => { setGround(e.target.value); setGroundError(undefined); }} />
       </OutlineDialog>}
       <AddAerial claim={c} open={adding} onClose={() => setAdding(false)} />
     </section>

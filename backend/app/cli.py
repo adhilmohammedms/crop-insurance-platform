@@ -59,6 +59,7 @@ def main() -> None:
     commands.add_parser("demo-logins").add_argument("--json", action="store_true", help="for the browser tests")
     commands.add_parser("top-up").add_argument("rupees", type=int)
     commands.add_parser("qr").add_argument("link")
+    commands.add_parser("repair-chain", help="write records again that the blockchain lost, for example in a power cut")
     args = parser.parse_args()
 
     if args.command == "qr":
@@ -92,6 +93,19 @@ def main() -> None:
         for farmer in farmers:
             print(f"  {farmer.login}   {farmer.name}")
         return
+    if args.command == "repair-chain":
+        from .models import ChainDeployment
+        from .services.chain import get_chain
+        from .services.repair import same_chain, write_lost_records_again
+        with session_scope() as db:
+            row = db.get(ChainDeployment, 1)
+            if not row or not row.ready or not same_chain(db, get_chain(), row):
+                sys.exit("This is not the blockchain of this database. Restore the backup in which both belong together.")
+            names = write_lost_records_again(db, get_chain())
+        if not names:
+            return print("Nothing is missing on the blockchain.")
+        print(f"{len(names)} records are missing and are being written again, as they are in the database now:")
+        return print("\n".join("  " + name for name in names))
     if args.command == "top-up":
         from .services.chain import get_chain
         chain = get_chain()

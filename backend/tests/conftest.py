@@ -96,10 +96,12 @@ from app.db import factory, session_scope  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import ChainJob, Claim, User  # noqa: E402
 from app.security import hash_password  # noqa: E402
+from app.services import verify  # noqa: E402
 from app.services.chain import get_chain  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import select, update  # noqa: E402
+from sqlalchemy import func, select, text, update  # noqa: E402
 
+verify.LOOK_AGAIN = 0.01
 HEADERS = {"x-crop-app": "1"}
 PASSWORD = "field-water-sun"  # check-secrets: allow (exists only during a test run)
 _phone = iter(range(5550100000, 5559999999))
@@ -267,3 +269,27 @@ def chain_down(monkeypatch):
 
 
 __all__ = ["json"]
+
+
+# ---------------------------------------------------------------- for the payment tests
+
+def recorded(farmer, **over) -> str:
+    code = farmer.claim(**over)["code"]
+    settle()
+    return code
+
+
+def wallet(db, code) -> str:
+    return claim_row(db, code).farmer.wallet
+
+
+def job_for(s, code, kind) -> ChainJob:
+    s.execute(update(ChainJob).values(next_try_at=func.now()))
+    job = worker.next_chain_job(s)
+    assert job.kind == kind
+    return job
+
+
+def edit(db, statement, **values):
+    db.execute(text(statement), values)
+    db.commit()

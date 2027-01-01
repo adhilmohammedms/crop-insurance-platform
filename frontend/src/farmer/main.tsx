@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
-import { api, ApiError, setAccount } from "../shared/api";
+import { api, ApiError, setAccount, setRefresh } from "../shared/api";
 import { SessionProvider } from "../shared/session";
 import type { FarmerInfo } from "../shared/types";
 import { SafetyNet, ToastProvider } from "../shared/ui";
@@ -16,6 +16,8 @@ const queries = new QueryClient({
     mutations: { networkMode: "always" },
   },
 });
+
+setRefresh(() => queries.refetchQueries({ type: "active" }));
 
 /** Stops sending and removes the saved answers. Drafts stay: they belong to one farmer and wait for their next login. */
 async function forgetPhone() {

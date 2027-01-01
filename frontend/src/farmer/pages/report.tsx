@@ -157,7 +157,7 @@ function Form({ options, home, old, keeper, again }: { options: Options; home: H
         {step === 4 && <Summary {...props} go={go} />}
       </fieldset>
       {busy && (live.waiting
-        ? <Notice look="wait" live><strong>Waiting for the internet.</strong> Your claim is saved on this phone. It is sent as soon as the app is open and online. <button type="button" className="btn quiet compact" onClick={() => keeper.cancelSend()}>Change something</button></Notice>
+        ? <Notice look="wait" live><strong>{live.reason ? "Not sent yet." : "Waiting for the internet."}</strong> {live.reason ? `${live.reason} The app tries again by itself while it is open.` : "Your claim is saved on this phone. It is sent as soon as the app is open and online."} <button type="button" className="btn quiet compact" onClick={() => keeper.cancelSend()}>Change something</button></Notice>
         : <Notice live><strong>Sending…</strong> {d.files.some((f) => !f.server) ? "The photos are sent first. Please keep the app open." : "Please wait a moment."}</Notice>)}
       <div className="step-actions">
         {step > 0 && <Button look="secondary" size="big" disabled={busy} onClick={() => go(step - 1)}>Back</Button>}
@@ -175,7 +175,7 @@ function Form({ options, home, old, keeper, again }: { options: Options; home: H
   );
 }
 
-type StepProps = { d: Draft; set: (change: Partial<Draft>) => void; options: Options; home: Home; policy?: Policy; errors: Errors; keeper: DraftKeeper; live: { progress: Record<string, number>; waiting: boolean } };
+type StepProps = { d: Draft; set: (change: Partial<Draft>) => void; options: Options; home: Home; policy?: Policy; errors: Errors; keeper: DraftKeeper; live: { progress: Record<string, number>; waiting: boolean; reason?: string } };
 
 /* ---------------------------------------------------------------- 1. field, policy, crop */
 
@@ -294,7 +294,7 @@ function Upload({ file: f, name, keeper, live }: { file: DraftFile; name: string
         <p className="name">{name}</p>
         {f.error ? <p className="small" style={{ color: "var(--bad)" }} role="alert">{f.error}</p>
           : f.server ? <p className="small" style={{ color: "var(--ok)" }}>{f.reused ? "Already uploaded" : "Uploaded"}</p>
-          : live.waiting ? <p className="small muted">On this phone. Waiting for the internet</p>
+          : live.waiting ? <p className="small muted">On this phone. {live.reason ?? "Waiting for the internet"}</p>
           : <><p className="small muted">Uploading {Math.round(share * 100)}%</p><div className="bar"><i style={{ width: `${share * 100}%` }} /></div></>}
       </div>
       <div className="row nowrap" style={{ gap: 0 }}>

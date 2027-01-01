@@ -32,7 +32,7 @@ from web3.exceptions import (
 from web3.middleware import ExtraDataToPOAMiddleware
 
 from ..config import MANUAL_BPS, get_settings
-from ..models import ChainDeployment, Claim, Policy
+from ..models import ChainDeployment, ChainJob, Claim, Policy
 
 STATES = {0: "none", 1: "pending", 2: "approved", 3: "rejected"}
 GAS = 6_000_000
@@ -49,6 +49,8 @@ class ChainMismatch(ChainDown):
 
 OTHER_CHAIN = ("The blockchain was replaced or emptied: it does not hold the records this database knows about. "
                "Restore the blockchain data that belongs to this database.")
+LOST_RECORDS = ("The blockchain lost its newest records, for example in a power cut, or an older copy of it was restored. "
+                "The administrator can write them again: see \"Backup and repair\" in the README.")
 OLD_DATABASE = ("The blockchain holds more records than this database: the database was replaced or an older copy was restored. "
                 "Restore the newest database backup.")
 
@@ -76,8 +78,8 @@ class Receipt:
 
 def farmer_wallet(number: int) -> str:
     """
-    Each farmer's test-rupee account, derived from one secret kept on the server. Farmers do not need
-    a crypto wallet; the insurer's server looks after the key for them.
+    Each farmer's test-rupee account, derived from one secret that only the worker has. Farmers do not
+    need a crypto wallet; the insurer's server looks after the key for them.
     """
     seed = bytes.fromhex(get_settings().chain_keys["farmer_seed"])
     key = hmac.new(seed, f"farmer-{number}".encode(), hashlib.sha256).digest()
@@ -324,8 +326,15 @@ class Chain:
         policies, claims = self.records()                 # a row always exists before its record on the chain
         if policies > (db.scalar(select(func.count()).select_from(Policy)) or 0) or claims > (db.scalar(select(func.count()).select_from(Claim)) or 0):
             raise ChainMismatch(OLD_DATABASE)
+        if self.lost_jobs(db, only_newest=True):          # a chain can only lose its end, so the newest record shows it
+            raise ChainMismatch(LOST_RECORDS)
         row.problem = None
         db.commit()
+
+    def lost_jobs(self, db: Session, only_newest: bool = False) -> list[ChainJob]:
+        """Finished work whose transaction the chain does not have any more."""
+        finished = select(ChainJob).where(ChainJob.state == "done", ChainJob.tx_hash.is_not(None)).order_by(ChainJob.done_at.desc(), ChainJob.id.desc())
+        return [job for job in db.scalars(finished.limit(1) if only_newest else finished).all() if self.receipt(job.tx_hash) is None]
 
     def attach(self, db: Session) -> bool:
         """For the API: use the contracts the worker deployed. False while they are not there yet."""

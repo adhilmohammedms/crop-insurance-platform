@@ -206,3 +206,20 @@ test("the other kind of aerial image can be chosen without picking the file agai
   expect(keeper.draft.files).toHaveLength(1);
   expect(keeper.draft.files[0]).toMatchObject({ image_type: "infrared", name: "field.jpg" });
 });
+
+test("says why the server does not take the pictures", async () => {
+  const full = new ApiError(503, "storage_full", "The server has no space for more pictures right now.");
+  calls.upload.mockRejectedValue(full);
+  const keeper = new DraftKeeper(`farmer-${farmer}`, emptyDraft("new"));
+  await keeper.add(photo(), "photo");
+  await vi.waitFor(() => expect(keeper.live).toMatchObject({ waiting: true, reason: full.message }));   // goes on trying
+  expect(keeper.draft.files[0].error).toBeUndefined();
+  keeper.stop();
+
+  calls.upload.mockReset().mockRejectedValue(new ApiError(429, "too_many_files", "You have too many unsent photos."));
+  const other = new DraftKeeper(`farmer-${farmer}`, emptyDraft("other"));
+  await other.add(photo(), "photo");
+  await vi.waitFor(() => expect(other.draft.files[0].error).toBe("You have too many unsent photos."));   // trying again would not help
+  expect(calls.upload).toHaveBeenCalledTimes(1);
+  other.stop();
+});

@@ -42,7 +42,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      matrix: { suite: [accounts, claims, payments, scans] }
+      matrix: { suite: [accounts, claims, payments, repairs, scans] }
     services:
       postgres:
         image: postgres:18-alpine

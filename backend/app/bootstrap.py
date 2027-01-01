@@ -133,11 +133,10 @@ def main() -> None:
     write_once(SECRETS / "demo_passwords.json", demo_passwords)
     give_to_app(SECRETS)
 
-    # The API can be reached from outside, so it gets only what it needs: no key that can write to the
-    # blockchain and no key that can sign notifications. Those stay with the worker.
+    # The API can be reached from outside, so it gets only what it needs: no key of the blockchain and no
+    # key that can sign notifications. Those stay with the worker.
     API_SECRETS.mkdir(parents=True, exist_ok=True)
-    seed = json.loads((SECRETS / "chain_keys.json").read_text(encoding="utf-8"))["farmer_seed"]
-    write_once(API_SECRETS / "farmer_seed.json", lambda: json.dumps({"farmer_seed": seed}))
+    (API_SECRETS / "farmer_seed.json").unlink(missing_ok=True)      # a copy that an earlier version made here
     write_once(API_SECRETS / "vapid_public.txt", lambda: vapid_public((SECRETS / "vapid_private.pem").read_bytes()))
     for name in ("db_password", "demo_passwords.json"):
         write_once(API_SECRETS / name, lambda name=name: (SECRETS / name).read_text(encoding="utf-8"))

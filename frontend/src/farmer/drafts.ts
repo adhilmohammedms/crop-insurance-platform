@@ -21,7 +21,8 @@ export type Draft = {
   slot: string; key: string; step: number; policy_id: string; crop: string; cause: string; date: string; time: string; description: string;
   previous_code: string | null; files: DraftFile[]; send: boolean; problem?: { message: string; field?: string; code: string; claim?: string }; updated: number;
 };
-export type Live = { progress: Record<string, number>; waiting: boolean; sending: boolean; saved: boolean; elsewhere: boolean };
+/** reason: what the server said, if it is not the internet that is missing */
+export type Live = { progress: Record<string, number>; waiting: boolean; reason?: string; sending: boolean; saved: boolean; elsewhere: boolean };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const temporary = (error: unknown) => !(error instanceof ApiError) || error.temporary || error.status === 401;
@@ -166,7 +167,7 @@ export class DraftKeeper {
           if ((error as Error).name === "AbortError") continue;
           if (!temporary(error)) throw error;
           if (loggedOut(error)) break;               // goes on after logging in again
-          this.waiting(true);
+          this.waiting(true, error instanceof ApiError && error.status ? error.message : undefined);
           await Promise.race([wait(pause), new Promise<void>((r) => (this.wake = r))]);
           this.wake = null;
           pause = Math.min(pause * 1.7, 30_000);
@@ -177,8 +178,8 @@ export class DraftKeeper {
       this.waiting(false);
     }
   }
-  private waiting(value: boolean) {
-    if (this.live.waiting !== value) { this.live = { ...this.live, waiting: value }; this.tell(); }
+  private waiting(value: boolean, reason?: string) {
+    if (this.live.waiting !== value || this.live.reason !== reason) { this.live = { ...this.live, waiting: value, reason }; this.tell(); }
   }
 
   private async uploadOne(file: DraftFile) {
@@ -193,7 +194,7 @@ export class DraftKeeper {
     this.stops.set(file.key, stop);
     try {
       const server = await upload<Picture>("/farmer/files", form, (share) => {
-        this.live = { ...this.live, waiting: false, progress: { ...this.live.progress, [file.key]: share } };
+        this.live = { ...this.live, waiting: false, reason: undefined, progress: { ...this.live.progress, [file.key]: share } };
         this.tell();
       }, stop.signal);
       if (!this.draft.files.some((f) => f.key === file.key)) return void api(`/farmer/files/${server.id}`, { method: "DELETE" }).catch(() => undefined);

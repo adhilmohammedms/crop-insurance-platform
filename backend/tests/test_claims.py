@@ -258,6 +258,16 @@ def test_uploads_are_limited_before_anything_is_stored(farmer, monkeypatch):
         assert error(farmer.upload(expect=503))["code"] == "storage_full"
 
 
+@pytest.mark.parametrize("before", ['theme={"a":1}', "flag", "path=/x"])
+def test_unusual_cookies_of_other_programs_do_not_stop_an_upload(farmer, before):
+    """On localhost all ports share their cookies."""
+    own = "; ".join(f"{name}={value}" for name, value in farmer.http.cookies.items())
+    assert own
+    fresh = TestClient(app, headers={**HEADERS, "cookie": f"{before}; {own}"})
+    answer = fresh.post("/api/farmer/files", data={"kind": "photo", "client_key": str(uuid.uuid4())}, files={"file": ("p.jpg", photo())})
+    assert answer.status_code == 201, answer.text
+
+
 def test_previews_do_not_reveal_the_location_and_originals_are_untouched(farmer, db):
     exif = Image.Exif()
     exif[0x8825] = {1: "N", 2: (12.0, 30.0, 0.0), 3: "E", 4: (76.0, 30.0, 0.0)}

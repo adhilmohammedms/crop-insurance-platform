@@ -4,22 +4,13 @@ import pytest
 from app import worker
 from app.db import session_scope
 from app.models import BankTransaction, ChainJob, Decision
+from app.models import Farmer as FarmerRow
 from app.services.chain import get_chain
-from conftest import Farmer, aerial, claim_row, days_back, error, make_officer, photo, run_scans, settle
+from conftest import Farmer, aerial, claim_row, days_back, edit, error, job_for, make_officer, photo, recorded, run_scans, settle, wallet
 from sqlalchemy import func, select, text, update
 
 RUPEE = 100
 DETAILS = "Description, time of sending and flood map"
-
-
-def recorded(farmer, **over) -> str:
-    code = farmer.claim(**over)["code"]
-    settle()
-    return code
-
-
-def wallet(db, code) -> str:
-    return claim_row(db, code).farmer.wallet
 
 
 def test_approval_pays_once_and_writes_the_same_bank_entry(farmer, officer, db):
@@ -159,13 +150,6 @@ class Crash(Exception):
     """Stands for the power going out."""
 
 
-def job_for(s, code, kind) -> ChainJob:
-    s.execute(update(ChainJob).values(next_try_at=func.now()))
-    job = worker.next_chain_job(s)
-    assert job.kind == kind
-    return job
-
-
 @pytest.mark.parametrize("moment", ["before sending", "after sending", "after confirmation"])
 def test_restart_in_the_middle_of_a_payment(farmer, officer, db, monkeypatch, moment):
     code, chain = recorded(farmer), get_chain()
@@ -278,11 +262,6 @@ def test_nothing_personal_is_written_on_the_chain(db):
 
 
 # ---------------------------------------------------------------- somebody edits the database
-
-def edit(db, statement, **values):
-    db.execute(text(statement), values)
-    db.commit()
-
 
 def test_new_evidence_does_not_make_an_earlier_edit_official(farmer, officer, db):
     """Changing a waiting claim in the database and then adding an image must not write the change on the chain."""
@@ -496,8 +475,20 @@ def test_the_api_has_no_key_that_can_pay():
     import os
     from pathlib import Path
     folder = Path(os.environ["CROP_API_SECRETS_DIR"])
-    assert sorted(p.name for p in folder.iterdir()) == ["db_password", "demo_passwords.json", "farmer_seed.json", "vapid_public.txt"]
-    assert list(j.loads((folder / "farmer_seed.json").read_text())) == ["farmer_seed"]
+    assert sorted(p.name for p in folder.iterdir()) == ["db_password", "demo_passwords.json", "vapid_public.txt"]
+    secret = j.loads((Path(os.environ["CROP_SECRETS_DIR"]) / "chain_keys.json").read_text())
+    assert not [k for k in secret.values() for p in folder.iterdir() if k in p.read_text()]
     from app.services import push
     raw = push.vapid()
     assert (folder / "vapid_public.txt").read_text() == push.public_key() and raw
+
+
+def test_the_worker_gives_a_farmer_the_test_rupee_account(db):
+    """The API cannot work it out, and an account that somebody put there is not used."""
+    from app.services.chain import farmer_wallet
+    person = Farmer()
+    row = db.scalar(select(FarmerRow).where(FarmerRow.phone == person.form["phone"]))
+    assert row.wallet is None
+    edit(db, "update farmers set wallet = :w where user_id = :i", w="0x" + "12" * 20, i=row.user_id)
+    code = recorded(person)
+    assert wallet(db, code) == farmer_wallet(row.number) and get_chain().read_policy(claim_row(db, code).policy.code)["farmer"] == wallet(db, code)

@@ -14,6 +14,7 @@ export class ApiError extends Error {
   }
   /** worth trying again without changing anything */
   get temporary() {
+    if (this.code === "too_many_files") return false;            // the farmer has to remove some first
     return this.status === 0 || this.status === 429 || this.status >= 500;
   }
 }
@@ -27,13 +28,30 @@ let account: string | null = null;
 export const setAccount = (id: string | null) => (account = id);
 const headers = (): Record<string, string> => ({ "x-crop-app": "1", ...(account ? { "x-crop-farmer": account } : {}) });
 
-/** true while the service worker answers with what it saved earlier, because the server does not */
-let saved = false;
+/**
+ * What is on the screen from an earlier time, because the service worker answered instead of the server.
+ * One fresh answer does not make the others fresh: then everything on the page is asked for once more.
+ */
+const old = new Map<string, number>();
 const watchers = new Set<() => void>();
-export const savedAnswers = { now: () => saved, watch: (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; } };
-function noteSource(response: Response) {
-  const now = response.headers.get("x-crop-saved") === "1";
-  if (now !== saved) { saved = now; watchers.forEach((f) => f()); }
+export const savedAnswers = { now: () => old.size > 0, watch: (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; } };
+let refresh: (() => Promise<unknown>) | null = null;
+let refreshed = 0;
+export const setRefresh = (action: typeof refresh) => (refresh = action);
+const REFRESH_PAUSE = 15_000;
+function noteSource(path: string, response: Response) {
+  const before = old.size > 0;
+  const tell = (was: boolean) => { if (was !== old.size > 0) watchers.forEach((f) => f()); };
+  if (response.headers.get("x-crop-saved") === "1") old.set(path, Date.now());
+  else old.delete(path);
+  tell(before);
+  if (!old.size || old.has(path) || !refresh || Date.now() - refreshed < REFRESH_PAUSE) return;
+  const start = (refreshed = Date.now());
+  void refresh().catch(() => undefined).then(() => {
+    const was = old.size > 0;
+    for (const [name, at] of old) if (at < start) old.delete(name);        // of a page that is no longer open
+    tell(was);
+  });
 }
 
 function toError(status: number, text: string): ApiError {
@@ -61,7 +79,7 @@ export async function api<T = void>(path: string, options: { method?: string; bo
     if ((error as Error).name === "AbortError") throw error;
     throw new ApiError(0, "offline", NO_NETWORK);
   }
-  if (response.ok && !options.method && options.body === undefined) noteSource(response);
+  if (response.ok && !options.method && options.body === undefined) noteSource(path, response);
   const text = await response.text();
   if (!response.ok) throw toError(response.status, text);
   return (text ? JSON.parse(text) : undefined) as T;

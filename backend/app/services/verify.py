@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import time
 from typing import Any, Optional
 
 from sqlalchemy import select
@@ -16,6 +17,7 @@ from .chain import Chain
 from .claims import policy_end, policy_start
 from .evidence import Evidence
 
+LOOK_AGAIN = 0.25           # seconds
 PRODUCT_NAMES = {p["code"]: p["name"] for p in PRODUCTS}
 
 
@@ -50,6 +52,24 @@ def answer(state: str, message: str, rows: Optional[list] = None) -> dict[str, A
 
 
 def verify_claim(db: Session, claim: Claim, chain: Chain, for_farmer: bool = False) -> dict[str, Any]:
+    """
+    The worker may finish something between two of the questions below, and then old and new values would
+    be compared. So a difference counts only if it is still the same when everything is read once more.
+    """
+    found = compare(db, claim, chain, for_farmer)
+    for _ in range(4):
+        if found["state"] != "changed":
+            break
+        time.sleep(LOOK_AGAIN)
+        db.flush()
+        db.expire_all()
+        before, found = found, compare(db, claim, chain, for_farmer)
+        if (found["state"], found["message"], found["rows"]) == (before["state"], before["message"], before["rows"]):
+            break
+    return found
+
+
+def compare(db: Session, claim: Claim, chain: Chain, for_farmer: bool) -> dict[str, Any]:
     """
     The blockchain is always asked, whatever the database says about the state of the claim. Every
     fingerprint is worked out again, from the rows as they are now and from the bytes of the stored
@@ -148,7 +168,7 @@ def verify_claim(db: Session, claim: Claim, chain: Chain, for_farmer: bool = Fal
     row("Policy: pays from", p.trigger_bps, policy["trigger_bps"], _percent)
     row("Policy: first day", _unix(policy_start(p)), policy["start"], _moment)
     row("Policy: last day", _unix(policy_end(p)), policy["end"], _moment)
-    row("Policy: farmer's test-rupee account", claim.farmer.wallet.lower(), policy["farmer"].lower(), _short)
+    row("Policy: farmer's test-rupee account", (claim.farmer.wallet or "").lower(), policy["farmer"].lower(), _short)
 
     changed = sum(not r["same"] for r in rows)
     if changed:
