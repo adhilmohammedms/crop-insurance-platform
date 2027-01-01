@@ -19,7 +19,8 @@ until docker compose exec -T web wget -qO /dev/null http://127.0.0.1/api/public/
 done
 echo
 echo
-echo "Farmer portal:    http://localhost:$port"
+echo "Home page:        http://localhost:$port"
+echo "Farmer portal:    http://localhost:$port/login"
 echo "Officer portal:   http://localhost:$port/officer/"
 echo "Demo logins:      docker compose exec api python -m app.cli demo-logins"
 echo "Link for a phone: sh scripts/tunnel.sh"

@@ -17,6 +17,7 @@ foreach ($i in 1..45) {
 if (-not $link) { Write-Host "No link yet. Is this computer online? Details: docker compose --profile tunnel logs tunnel" -ForegroundColor Yellow; exit 1 }
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 docker compose exec -T api python -m app.cli qr $link
-Write-Host "Farmer portal:  $link" -ForegroundColor Green
+Write-Host "Home page:      $link" -ForegroundColor Green
+Write-Host "Farmer portal:  $link/login" -ForegroundColor Green
 Write-Host "Officer portal: $link/officer/" -ForegroundColor Green
 Write-Host "The link can need up to a minute before it works. It stays the same until the tunnel or the computer is restarted."

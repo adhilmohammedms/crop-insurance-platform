@@ -15,4 +15,11 @@
   - Pictures of an unsent claim stay on the phone, drafts are safe on shared phones and in several windows, the app opens without internet right after the first login
   - 60 megapixel images fit into the memory of the containers
   - The officer can enter the ground resolution, record a refused claim again and save the flood map
+- After a third review, of these changes:
+  - A chain that lost its newest records (power cut) is noticed, and `repair-chain` writes them again without paying twice
+  - *Record again* works when new evidence is waiting too
+  - The API has no blockchain secret any more, also not the one of the farmers' test-rupee accounts
+  - *Verify* gives no false alarm while the worker finishes something
+  - The app says why the server does not take a picture, and marks old information until everything was loaded again
+- Home page with two buttons, one to the farmer app and one to the officer portal
 - Start scripts, public link for phones, optional graphics card support

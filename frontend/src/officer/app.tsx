@@ -53,7 +53,7 @@ function LoginPage() {
             <PasswordInput label="Password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
             <Button type="submit" size="big" busy={login.busy} disabled={!id || !password}>Log in</Button>
           </form>
-          <p className="small muted">Officer accounts are created by the administrator. <a href="/">Farmer login</a></p>
+          <p className="small muted">Officer accounts are created by the administrator. <a href="/login">Farmer login</a></p>
         </div>
       </main>
     </>

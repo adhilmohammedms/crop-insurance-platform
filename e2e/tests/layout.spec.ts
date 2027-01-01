@@ -42,7 +42,7 @@ test("the layout checker really finds faults", async ({ page }) => {
 });
 
 const farmerPages = ["/", "/claims", "/claims/new", "/alerts", "/account", "/fields/new", "/policies/new"];
-for (const path of ["/login", "/register", "/officer/login"]) test(`page ${path}`, async ({ page }) => look(page, path));
+for (const path of ["/welcome", "/login", "/register", "/officer/login"]) test(`page ${path}`, async ({ page }) => look(page, path));
 for (const path of farmerPages) test(`farmer page ${path}`, async ({ browser }) => look((await open(browser, farmer.api)).page, path));
 test("farmer claim with a flood map", async ({ browser }) => look((await open(browser, farmer.api)).page, `/claims/${flood}`));
 test("farmer claim that was rejected", async ({ browser }) => { await expect.poll(async () => (await (await rejectedFarmer.api.get(`/api/farmer/claims/${rejected}`)).json()).status, { timeout: 30_000 }).toBe("rejected"); await look((await open(browser, rejectedFarmer.api)).page, `/claims/${rejected}`); });

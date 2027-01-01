@@ -72,10 +72,11 @@ export const Splash = () => (
   </div>
 );
 
-/** Pages behind a login. After logging in, the person comes back to the page they wanted. */
-export function LoginNeeded() {
-  const { user } = useSession();
+/** Pages behind a login. After logging in, the person comes back to the page they wanted. `first` is shown to visitors who only opened the website. */
+export function LoginNeeded({ first }: { first?: string }) {
+  const { user, expired } = useSession();
   const { pathname, search } = useLocation();
+  if (!user && first && pathname === "/" && !expired) return <Navigate to={first} replace />;
   return user ? <Outlet /> : <Navigate to="/login" replace state={{ next: pathname + search }} />;
 }
 export function GuestOnly() {

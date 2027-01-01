@@ -4,6 +4,7 @@ test("a new farmer registers, reports a flood, is paid, and nothing can be chang
   test.setTimeout(100_000);
   const phone = newPhone();
   await page.goto("/");
+  await page.getByRole("link", { name: "Farmer" }).click();
   await page.getByRole("link", { name: "Create an account" }).click();
   await next(page);                                                                       // empty form: every field explains itself
   await expect(page.getByText("Please enter a 10-digit mobile number.")).toBeVisible();
@@ -138,6 +139,10 @@ test("the officer adds an aerial image later and the farmer sees the map", async
   await area.scrollIntoViewIfNeeded();
   const r = (await area.boundingBox())!;
   for (const [x, y] of [[0.02, 0.02], [0.5, 0.02], [0.5, 0.98], [0.02, 0.98]]) await area.click({ position: { x: x * r.width, y: y * r.height } });
+  await mark.getByLabel(/Size of one pixel/).fill("ten");
+  await mark.getByRole("button", { name: "Check this area" }).click();
+  await expect(mark.getByText("Please type a number between 0.1 and 1000, for example 10.")).toBeVisible();   // never ignored silently
+  await mark.getByLabel(/Size of one pixel/).fill("10 cm");
   await mark.getByRole("button", { name: "Check this area" }).click();
   await expect(main(desk).getByText(/^(47|48|49)(\.\d)?%$/).first()).toBeVisible({ timeout: 30_000 });   // half of the marked part is under water
 
@@ -159,6 +164,37 @@ test("other damage never gets a number, and a cause that is not covered is expla
   await page.getByRole("button", { name: "Send claim" }).click();
   await expect(page.getByText("Manual assessment", { exact: true })).toBeVisible();
   await expect(main(page).getByText("%")).toHaveCount(0);
+});
+
+test("the home page leads to both portals, and a farmer who is logged in goes straight to the app", async ({ page, browser, farmer }, info) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Who are you?" })).toBeVisible();
+  await page.getByRole("link", { name: "Insurance officer" }).click();
+  await expect(page.getByRole("heading", { name: "Officer login" })).toBeVisible();
+  await page.getByRole("link", { name: "Farmer login" }).click();
+  await expect(page.getByRole("heading", { name: "Farmer login" })).toBeVisible();
+  await page.goto("/");
+  await page.getByRole("link", { name: "Farmer" }).click();
+  await page.getByLabel("Mobile number").fill(farmer.phone);
+  await page.getByLabel("Password", { exact: true }).fill(farmer.password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(heading(page, /Hello/)).toBeVisible();
+  const { page: later } = await open(browser, farmer.api, { ...info.project.use });
+  await later.goto("/");
+  await expect(heading(later, /Hello/)).toBeVisible();
+  await later.goto("/welcome");                                                            // the home page can still be opened
+  await later.getByRole("link", { name: "Farmer" }).click();
+  await expect(heading(later, /Hello/)).toBeVisible();
+});
+
+test("a link to a claim asks for the login and then opens that claim", async ({ page, farmer }) => {
+  const code = await sendClaim(farmer);
+  await page.goto(`/claims/${code}`);
+  await expect(page.getByRole("heading", { name: "Farmer login" })).toBeVisible();
+  await page.getByLabel("Mobile number").fill(farmer.phone);
+  await page.getByLabel("Password", { exact: true }).fill(farmer.password);
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(new RegExp(`/claims/${code}$`));
 });
 
 test("the officer sees policies, their farmers and a farmer's details", async ({ browser, farmer, officer }, info) => {

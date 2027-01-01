@@ -22,7 +22,8 @@ for ($i = 0; $i -lt 60 -and -not $ready; $i++) {
 }
 if (-not $ready) { Write-Host "The website does not answer yet. Look at: docker compose logs api" -ForegroundColor Yellow; exit 1 }
 Write-Host ""
-Write-Host "Farmer portal:  http://localhost:$port" -ForegroundColor Green
+Write-Host "Home page:      http://localhost:$port" -ForegroundColor Green
+Write-Host "Farmer portal:  http://localhost:$port/login" -ForegroundColor Green
 Write-Host "Officer portal: http://localhost:$port/officer/" -ForegroundColor Green
 Write-Host "Demo logins:    docker compose exec api python -m app.cli demo-logins"
 Write-Host "Link for a phone: powershell -ExecutionPolicy Bypass -File scripts\tunnel.ps1"

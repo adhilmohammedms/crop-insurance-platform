@@ -15,6 +15,7 @@ while [ $i -lt 45 ]; do
 done
 [ -n "$link" ] || { echo "No link yet. Is this computer online? Details: docker compose --profile tunnel logs tunnel"; exit 1; }
 docker compose exec -T api python -m app.cli qr "$link"
-echo "Farmer portal:  $link"
+echo "Home page:      $link"
+echo "Farmer portal:  $link/login"
 echo "Officer portal: $link/officer/"
 echo "The link can need up to a minute before it works. It stays the same until the tunnel or the computer is restarted."

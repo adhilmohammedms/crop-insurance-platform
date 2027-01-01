@@ -15,17 +15,19 @@ import { AddFieldPage, AddPolicyPage, HomePage, PolicyPage } from "./pages/home"
 import { LoginPage } from "./pages/login";
 import { RegisterPage } from "./pages/register";
 import { ReportPage } from "./pages/report";
+import { WelcomePage } from "./pages/welcome";
 
 export function App() {
   const { pathname } = useLocation();
   useLayoutEffect(() => { window.scrollTo(0, 0); }, [pathname]);   // braces: new browsers return a promise here, which React must not get
   return (
     <Routes>
+      <Route path="welcome" element={<WelcomePage />} />
       <Route element={<GuestOnly />}>
         <Route path="login" element={<LoginPage />} />
         <Route path="register" element={<RegisterPage />} />
       </Route>
-      <Route element={<LoginNeeded />}>
+      <Route element={<LoginNeeded first="/welcome" />}>
         <Route element={<Frame />}>
           <Route index element={<HomePage />} />
           <Route path="claims" element={<ClaimsPage />} />

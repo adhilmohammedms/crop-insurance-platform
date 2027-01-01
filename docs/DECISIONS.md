@@ -9,7 +9,7 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 - **Four contracts**, adapted from our prototype: `TestRupee` (play money, two decimals = paise), `PolicyRegistry` (terms and how much was paid), `PayoutVault` (the insurer's account), `ClaimManager` (one record and one decision per claim).
 - **Payment follows the officer, not the trigger.** The prototype paid automatically above a damage limit. Now `approveClaim` pays in the same transaction, so a claim is approved and paid, or neither.
 - **The damage % is guidance.** The contract accepts an approval below the trigger or without a number, because the officer decides.
-- **Separate keys** for set-up (admin), recording (recorder) and decisions (decider). Farmers do not need a crypto wallet: each has a test-rupee account derived from one server secret.
+- **Separate keys** for set-up (admin), recording (recorder) and decisions (decider). Farmers do not need a crypto wallet: each has a test-rupee account derived from one secret that only the worker has.
 - **Hashes with a salt.** Account numbers are short enough to guess by trying all of them, so every farmer has a secret random salt that is mixed in first.
 - **The compiled contracts are committed** (`blockchain/build/contracts.json`), so nobody needs a Solidity compiler to run the project. CI fails if they are out of date.
 
@@ -18,7 +18,9 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 - **What is compared:** status, cause, crop, damage, dates, amounts, transaction numbers, the policy and its terms, the payment, and hashes of the description, the account number, the rejection text and every picture (also the smaller version that is shown on the screen). Names and phone numbers are personal data and never go on the chain, so they are not part of it. The page says so.
 - **It always asks the chain.** It does not trust the "recorded" mark in the database, because that mark could be edited too.
 - **Evidence can only grow.** New evidence (an aerial image, another flood check) is written to the chain only if everything recorded before is still there unchanged. Otherwise the update is refused, so nobody can edit a claim and then make the edit official by adding a picture. Before a payment the claim is verified once more.
+- **A difference is looked at twice.** The worker may finish something while the values are being read. *Verify* reports a change only if it is still the same when everything is read again.
 - **Database and blockchain belong together.** The database remembers the first block with our contracts. If the chain was replaced or emptied, or an older database was restored next to a newer chain, all recording and paying stops and the officers see why. If the chain already holds a decision that a restored database forgot, that decision is adopted and nothing is paid again. Back up both together.
+- **A chain that lost its newest records is noticed too.** After a power cut the database can know a little more than the chain. Before writing anything, the worker checks that the chain still has the newest transaction. If not, everything stops. `repair-chain` writes the missing records again, in the old order and without paying or announcing anything twice. It is a command and does not run by itself, because it has to trust the database, and the platform should never rewrite the chain silently.
 - **The contracts were not changed for this.** Everything above is checked by the server, so existing installations keep their chain.
 
 ## Never paying twice
@@ -68,7 +70,8 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 
 ## Security
 
-- The part that can be reached from the internet (the API) does not have the keys that can record, pay or sign notifications. Only the worker has them.
+- The part that can be reached from the internet (the API) has no key of the blockchain at all and cannot sign notifications. Only the worker has the keys.
+- **What this does not stop:** the API writes decisions into the database, and the worker carries them out. Somebody who takes over the API completely could therefore still enter a decision in an officer's name. It would be visible on the chain with amount, time and officer. Preventing it would need a signature from the officer's own device.
 - Uploads are refused before they are read if nobody is logged in, and every request has a size limit that counts the bytes really received.
 - Wrong passwords block the address they come from. They block the whole account only for addresses from which it was never used, so nobody can lock out a farmer or an officer on purpose.
 - Notifications are sent only to the known services of Google, Mozilla, Apple and Microsoft, never to an address of somebody's choice.
@@ -82,6 +85,7 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 ## App
 
 - One React project with two entry pages: `/` for farmers and `/officer/` for officers, sharing one design system.
+- Whoever opens the website without being logged in sees a home page (`/welcome`) with one button per portal. The farmer app itself stays at `/`, because the installed app, its offline copy and its notifications belong to that address. A farmer who is logged in therefore goes straight to the app, and a link to a claim still asks for the login and then opens that claim.
 - Login uses httpOnly cookies, one per portal, limited to that portal's API path. Requests that change something need a header that other websites cannot send.
 - Money is always a whole number of paise. Dates are shown in Indian time.
 - Demo phone numbers start with 555, which does not exist in India. Demo pictures are drawn by the computer (`backend/app/demo_images.py`).

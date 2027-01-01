@@ -30,7 +30,8 @@ The first start takes some minutes. It creates its own passwords and keys, the d
 
 | | |
 |---|---|
-| Farmer portal | http://localhost:8080 |
+| Home page with a button for each portal | http://localhost:8080 |
+| Farmer portal | http://localhost:8080/login |
 | Officer portal | http://localhost:8080/officer/ |
 | Show the demo logins | `docker compose exec api python -m app.cli demo-logins` |
 
@@ -120,8 +121,17 @@ flowchart LR
 
 `docker compose down -v` deletes **all** data, including the blockchain.
 
-**Backup:** the database, the blockchain and the pictures belong together. Stop everything, then copy *all* volumes (`docker volume ls`, they start with
+### Backup and repair
+
+The database, the blockchain and the pictures belong together. Stop everything, then copy *all* volumes (`docker volume ls`, they start with
 `crop-insurance_`) and restore them together. If only one of them is replaced, the platform notices it, stops recording and paying, and says so to the officers.
+
+After a power cut the blockchain can miss the records of the last seconds, while the database still has them. The officers then see "The blockchain lost its
+newest records". This writes them again as they are in the database, in the same order, and nothing is paid twice:
+
+```
+docker compose exec worker python -m app.cli repair-chain
+```
 
 Settings can be put into a file called `.env`, see [.env.example](.env.example). With an NVIDIA graphics card, `scripts/start.ps1 -Gpu` or
 `scripts/start.sh --gpu` makes the flood check faster.
@@ -135,7 +145,7 @@ Settings can be put into a file called `.env`, see [.env.example](.env.example).
 | "Flood model is not installed" | Add the model files (see above), then `docker compose restart model` |
 | Very slow, or parts restart | Give Docker at least 6 GB: *Docker Desktop, Settings, Resources* |
 | The phone link does not open | Wait a minute, or run the script again for a new link |
-| "Blockchain stopped: wrong data" | The database and the blockchain are from different times or installations. Restore the volumes that belong together (see Backup) |
+| "Blockchain stopped: wrong data" | Open the officer portal to see why. Either repair it, or restore the volumes that belong together, see [Backup and repair](#backup-and-repair) |
 
 ## What it cannot do
 
