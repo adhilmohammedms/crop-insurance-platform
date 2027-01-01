@@ -33,6 +33,7 @@ const headers = (): Record<string, string> => ({ "x-crop-app": "1", ...(account 
  * One fresh answer does not make the others fresh: then everything on the page is asked for once more.
  */
 const old = new Map<string, number>();
+let turn = 0;                                            // what came first; a clock can show the same time twice
 const watchers = new Set<() => void>();
 export const savedAnswers = { now: () => old.size > 0, watch: (f: () => void) => { watchers.add(f); return () => { watchers.delete(f); }; } };
 let refresh: (() => Promise<unknown>) | null = null;
@@ -42,11 +43,12 @@ const REFRESH_PAUSE = 15_000;
 function noteSource(path: string, response: Response) {
   const before = old.size > 0;
   const tell = (was: boolean) => { if (was !== old.size > 0) watchers.forEach((f) => f()); };
-  if (response.headers.get("x-crop-saved") === "1") old.set(path, Date.now());
+  if (response.headers.get("x-crop-saved") === "1") old.set(path, ++turn);
   else old.delete(path);
   tell(before);
   if (!old.size || old.has(path) || !refresh || Date.now() - refreshed < REFRESH_PAUSE) return;
-  const start = (refreshed = Date.now());
+  refreshed = Date.now();
+  const start = ++turn;
   void refresh().catch(() => undefined).then(() => {
     const was = old.size > 0;
     for (const [name, at] of old) if (at < start) old.delete(name);        // of a page that is no longer open
