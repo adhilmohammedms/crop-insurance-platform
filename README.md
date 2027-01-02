@@ -72,7 +72,8 @@ and starts everything, and gets a free HTTPS certificate. To update: `git pull`,
 
 **Without a server and without a card:** a free GitHub Codespace (2 processors, 8 GB) can run the platform for a demonstration. Create one, name it
 *CropShield demo server*, copy the model files into `models/`, then `powershell -ExecutionPolicy Bypass -File scripts/cloud.ps1` starts it and shows a
-public link, `-Stop` stops it. It stops by itself after some hours without activity, and the link is new after every start.
+public link, `-Stop` stops it. It stops by itself after some hours without activity. The link is the
+same after every start; GitHub shows each visitor a warning page once. A reserve link without that page is new every time.
 
 ## A five-minute tour
 
