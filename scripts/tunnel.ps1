@@ -9,8 +9,10 @@ if ($Stop) { docker compose --profile tunnel rm -sf tunnel; exit $LASTEXITCODE }
 docker compose --profile tunnel up -d --no-build tunnel
 if ($LASTEXITCODE -ne 0) { Write-Host "Please start the platform first: scripts\start.ps1" -ForegroundColor Yellow; exit 1 }
 $link = $null
+# after a restart the log still holds the old link, so only what was written since the last start counts
+$since = docker inspect --format "{{.State.StartedAt}}" (docker compose --profile tunnel ps -q tunnel)
 foreach ($i in 1..45) {
-  $found = docker compose --profile tunnel logs --no-log-prefix tunnel | Select-String -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches | Select-Object -Last 1
+  $found = docker compose --profile tunnel logs --no-log-prefix --since $since tunnel | Select-String -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' -AllMatches | Select-Object -Last 1
   if ($found) { $link = $found.Matches[0].Value; break }
   Start-Sleep -Seconds 1
 }

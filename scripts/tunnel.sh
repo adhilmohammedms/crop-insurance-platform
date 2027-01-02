@@ -7,9 +7,11 @@
 cd "$(dirname "$0")/.." || exit 1
 [ "$1" = "--stop" ] && exec docker compose --profile tunnel rm -sf tunnel
 docker compose --profile tunnel up -d --no-build tunnel || { echo "Please start the platform first: sh scripts/start.sh"; exit 1; }
+# after a restart the log still holds the old link, so only what was written since the last start counts
+since=$(docker inspect --format "{{.State.StartedAt}}" "$(docker compose --profile tunnel ps -q tunnel)")
 i=0
 while [ $i -lt 45 ]; do
-  link=$(docker compose --profile tunnel logs --no-log-prefix tunnel | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1)
+  link=$(docker compose --profile tunnel logs --no-log-prefix --since "$since" tunnel | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -1)
   [ -n "$link" ] && break
   i=$((i + 1)); sleep 1
 done

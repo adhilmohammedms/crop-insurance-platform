@@ -70,6 +70,10 @@ sudo sh scripts/server.sh crop.example.com
 Copy the two flood model files into `models/` first (privately, never through this repo), or add `--without-model`. The script installs Docker, builds
 and starts everything, and gets a free HTTPS certificate. To update: `git pull`, then run the script again. The data stays.
 
+**Without a server and without a card:** a free GitHub Codespace (2 processors, 8 GB) can run the platform for a demonstration. Create one, name it
+*CropShield demo server*, copy the model files into `models/`, then `powershell -ExecutionPolicy Bypass -File scripts/cloud.ps1` starts it and shows a
+public link, `-Stop` stops it. It stops by itself after some hours without activity, and the link is new after every start.
+
 ## A five-minute tour
 
 1. **Farmer:** log in as the first demo farmer, *Report damage*, choose a field and *Flood*, add photos and send. Or open a claim that is already there.
