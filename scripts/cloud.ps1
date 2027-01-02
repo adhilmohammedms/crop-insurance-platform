@@ -16,7 +16,7 @@ if ($Stop) {
 }
 Write-Host "Starting the server, this takes 1 to 3 minutes ..."
 $folder = "/workspaces/crop-insurance-platform"
-$lines = gh codespace ssh -c $server.name -- "cd $folder && sh scripts/start.sh >/tmp/start.log 2>&1 && sh scripts/tunnel.sh || tail -n 15 /tmp/start.log"
+$lines = gh codespace ssh -c $server.name -- "cd $folder && timeout 120 sh -c 'until docker info >/dev/null 2>&1; do sleep 2; done'; sh scripts/start.sh >/tmp/start.log 2>&1 && sh scripts/tunnel.sh || tail -n 15 /tmp/start.log"
 $link = $lines | Select-String -Pattern 'https://[a-z0-9-]+\.trycloudflare\.com' | Select-Object -First 1 | ForEach-Object { $_.Matches[0].Value }
 if (-not $link) { $lines | Write-Host; Write-Host "The server did not start. Run this command once more."; exit 1 }
 Write-Host "Checking the link ..."
