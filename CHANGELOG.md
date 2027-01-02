@@ -22,4 +22,5 @@
   - *Verify* gives no false alarm while the worker finishes something
   - The app says why the server does not take a picture, and marks old information until everything was loaded again
 - Home page with two buttons, one to the farmer app and one to the officer portal
+- The flood share is shown as an estimated range, for example 40–45%, instead of an exact number
 - Start scripts, public link for phones, optional graphics card support

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { date, dateTime, groupRupees, indianNow, money, parseRupees, percent, toIndianInputs } from "./format";
+import { date, dateTime, estimate, floodRange, groupRupees, indianNow, money, parseRupees, toIndianInputs } from "./format";
 
 test("money uses Indian grouping and shows paise only when there are any", () => {
   expect(money(15_000_000)).toBe("₹1,50,000");
@@ -23,11 +23,12 @@ test("dates are shown in Indian time", () => {
   expect(toIndianInputs("2026-01-01T20:00:00Z")).toEqual({ date: "2026-01-02", time: "01:30" });
   expect(indianNow().date).toMatch(/^\d{4}-\d\d-\d\d$/);
 });
-test("percentages", () => {
-  expect(percent(32.68)).toBe("32.6%");
-  expect(percent(19.97)).toBe("19.9%");                              // the limit of 20% is not reached
-  expect(percent(0.04)).toBe("under 0.1%");
-  expect([0, 100, 0.3, 32.1].map(percent)).toEqual(["0%", "100%", "0.3%", "32.1%"]);
-  expect(percent(50)).toBe("50%");
-  expect(percent(4.21)).toBe("4.2%");
+test("the flood share is shown as a range of 5 points", () => {
+  expect(estimate(44.74)).toBe("40–45%");
+  expect([0, 0.04, 4.99, 5, 32.68, 99.9, 100].map(estimate)).toEqual(["0%", "0–5%", "0–5%", "5–10%", "30–35%", "95–100%", "95–100%"]);
+  expect([estimate(19.97), estimate(20)]).toEqual(["15–20%", "20–25%"]);   // the limit of 20% is not reached, then it is
+  for (let bps = 1; bps <= 10000; bps++) {                                   // two decimals, as the server sends them
+    const [from, to] = floodRange(bps / 100);
+    expect(to - from === 5 && from % 5 === 0 && from * 100 <= bps && (bps < to * 100 || bps === 10000)).toBe(true);
+  }
 });

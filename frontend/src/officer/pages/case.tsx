@@ -3,7 +3,7 @@ import { Check, CircleAlert, Info, Plane, Scale, ScanLine, SquareDashedMousePoin
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { api, ApiError, newKey, upload } from "../../shared/api";
-import { date, dateTime, groupRupees, hectares, money, parseRupees, percent } from "../../shared/format";
+import { date, dateTime, estimate, floodRange, groupRupees, hectares, money, parseRupees } from "../../shared/format";
 import { LaterFailed, OutlineDialog, Photos, pickScan, ScanResult, WrongType } from "../../shared/pictures";
 import { useSession } from "../../shared/session";
 import type { ImageType, OfficerClaim } from "../../shared/types";
@@ -192,15 +192,17 @@ function AddAerial({ claim: c, open, onClose }: { claim: OfficerClaim; open: boo
 function Trigger({ claim: c }: { claim: OfficerClaim }) {
   const at = c.trigger.percent;
   if (c.damage_percent == null) return c.checking ? <Notice look="wait"><strong>The flood check is running.</strong> This policy usually pays from {at}% damage.</Notice> : <Notice look="calm"><strong>No measured percentage.</strong> This policy usually pays from {at}% damage. Please judge it yourself.</Notice>;
+  const [from, to] = floodRange(c.damage_percent);
+  const share = (percent: number) => money(Math.round((c.policy.sum_insured * percent) / 10000) * 100);
   return (
     <div className="stack tight">
-      <div className="row between"><span className="row" style={{ gap: 8 }}><strong>{percent(c.damage_percent)} flooded</strong><Experimental /></span><span className={`badge ${c.trigger.reached ? "ok" : "wait"}`}>{c.trigger.reached ? "Limit reached" : "Below the limit"}</span></div>
-      <div className="trigger-bar" role="img" aria-label={`${percent(c.damage_percent)} flooded, the limit of this policy is ${at}%`}>
+      <div className="row between"><span className="row" style={{ gap: 8 }}><strong>Flood {estimate(c.damage_percent)}</strong><Experimental /></span><span className={`badge ${c.trigger.reached ? "ok" : "wait"}`}>{c.trigger.reached ? "Limit reached" : "Below the limit"}</span></div>
+      <div className="trigger-bar" role="img" aria-label={`Estimated ${estimate(c.damage_percent)} flooded, the limit of this policy is ${at}%`}>
         <span className={`mark ${at > 60 ? "end" : ""}`} style={{ left: `${at}%` }}><span>{at}% limit</span></span>
-        <div className="bar" style={{ "--fill": "var(--water)" } as React.CSSProperties}><i style={{ width: `${c.damage_percent}%` }} /></div>
+        <div className="bar" style={{ "--fill": "var(--water)" } as React.CSSProperties}><i style={{ width: `${to}%`, "--sure": to ? from / to : 1 } as React.CSSProperties} /></div>
       </div>
       {c.test_model && <Notice look="warn"><strong>Test model.</strong> This number means nothing.</Notice>}
-      <p className="small muted">Only for orientation, from an experimental model. This share of the covered amount would be {money(Math.round((c.policy.sum_insured * c.damage_percent) / 10000) * 100)}.</p>
+      <p className="small muted">Only for orientation, from an experimental model. {to ? <>This share of the covered amount would be {share(from)} to {share(to)}.</> : "It found no flood."}</p>
     </div>
   );
 }

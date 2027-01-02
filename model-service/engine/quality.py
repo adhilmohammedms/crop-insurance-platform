@@ -39,7 +39,7 @@ def build_quality_report(seg, gsd_source: Optional[str], oblique: Optional[bool]
         flag("oblique", "review", "The camera was tilted. The model learned from images taken straight down.")
     if len(seg.view_flood_percentages) > 1 and high - low > VIEW_SPREAD_POINTS:
         flag("unstable", "review",
-             f"The result moves between {low:.1f}% and {high:.1f}% when the same image is only rotated or mirrored.")
+             f"The result moves between {low:.0f}% and {high:.0f}% when the same image is only rotated or mirrored.")
     if seg.low_confidence_fraction > LOW_CONFIDENCE_FRACTION:
         flag("low_confidence", "review", f"The model was unsure about {seg.low_confidence_fraction * 100:.0f}% of the image.")
     pixels = max(1, seg.width * seg.height)

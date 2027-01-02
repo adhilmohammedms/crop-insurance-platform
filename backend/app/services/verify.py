@@ -41,6 +41,12 @@ def _percent(value: Optional[int]) -> str:
     return "Manual assessment" if value is None else f"{value / 100:.2f}%"
 
 
+def estimate(value: int) -> str:
+    """The flood share as the pages show it, see estimate() in frontend/src/shared/format.ts."""
+    start = min(95, value // 500 * 5)
+    return f"{start}–{start + 5}%" if value else "0%"
+
+
 def _named(names: dict[str, str]):
     return lambda code: names.get(code, str(code))
 
@@ -124,7 +130,9 @@ def compare(db: Session, claim: Claim, chain: Chain, for_farmer: bool) -> dict[s
     ):
         rows.append({"label": label, "database": _short(now_), "blockchain": _short(then) + (" (new evidence is being added)" if version else ""),
                      "same": fine(version)})
-    row("Damage", claim.damage_bps, evidence.damage_bps if on_its_way and match.known and record["damage_bps"] == match.damage_bps else record["damage_bps"], _percent)
+    on_chain = evidence.damage_bps if on_its_way and match.known and record["damage_bps"] == match.damage_bps else record["damage_bps"]
+    # The exact numbers are compared. They are shown only if they differ, because both can lie in the same range.
+    row("Damage", claim.damage_bps, on_chain, _percent if claim.damage_bps is None or claim.damage_bps != on_chain else estimate)
     if claim.chain_state == "recorded":
         transaction("Transaction of the claim", claim.chain_tx, "ClaimManager", "ClaimRecorded")
         row("Recorded on", _unix(claim.chain_at), record["submitted_at"], _moment)

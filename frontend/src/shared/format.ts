@@ -6,11 +6,20 @@ const timeFormat = new Intl.DateTimeFormat("en-IN", { ...zone, hour: "numeric", 
 
 /** paise → ₹1,50,000 */
 export const money = (paise: number) => (paise % 100 ? exact : whole).format(paise / 100);
-/** Rounded down, so that 19.97% never looks as if a limit of 20% was reached. */
-export function percent(value: number): string {
-  const shown = Math.floor(value * 10 + 1e-6) / 10;
-  if (value > 0 && shown === 0) return "under 0.1%";
-  return `${Number.isInteger(shown) ? shown : shown.toFixed(1)}%`;
+const STEP = 5;
+/**
+ * The flood model only estimates, so people see the 5-point step its number falls into: 44.74 → [40, 45].
+ * The limits of the policies are multiples of 5 too, so a range never lies on both sides of a limit.
+ * The server uses the same steps, see estimate() in services/verify.py.
+ */
+export function floodRange(value: number): [number, number] {
+  if (value <= 0) return [0, 0];
+  const from = Math.min(100 - STEP, Math.floor(value / STEP + 1e-9) * STEP);
+  return [from, from + STEP];
+}
+export function estimate(value: number): string {
+  const [from, to] = floodRange(value);
+  return to === 0 ? "0%" : `${from}–${to}%`;
 }
 export const date = (iso: string) => dateFormat.format(new Date(iso.length === 10 ? iso + "T12:00:00+05:30" : iso)).replace("Sept", "Sep");
 export const time = (iso: string) => timeFormat.format(new Date(iso)).toUpperCase();

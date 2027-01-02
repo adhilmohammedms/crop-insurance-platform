@@ -134,6 +134,8 @@ select.input { appearance: none; background-image: url("data:image/svg+xml,%3Csv
 .bar > i { display: block; height: 100%; background: var(--fill, var(--field-600)); border-radius: inherit; transition: width 0.4s; }
 .trigger-bar { position: relative; padding-top: 1.7rem; }
 .trigger-bar .bar { height: 14px; }
+/* full colour up to the lower end of the estimate, striped between the two ends */
+.trigger-bar .bar > i { background: linear-gradient(90deg, var(--fill) calc(var(--sure) * 100%), transparent 0), repeating-linear-gradient(-45deg, var(--fill) 0 3px, color-mix(in srgb, var(--fill) 35%, white) 3px 6px); }
 .trigger-bar .mark { position: absolute; top: 0; bottom: -4px; width: 2px; background: var(--ink); }
 .trigger-bar .mark span { position: absolute; top: -0.2rem; font-size: var(--t-xs); font-weight: 600; white-space: nowrap; left: 0.35rem; }
 .trigger-bar .mark.end span { left: auto; right: 0.35rem; }

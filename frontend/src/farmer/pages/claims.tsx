@@ -1,7 +1,7 @@
 import { Check, Clock, FilePenLine, Lock, Send, X } from "lucide-react";
 import { useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router";
-import { ago, date, dateTime, money, percent } from "../../shared/format";
+import { ago, date, dateTime, estimate, money } from "../../shared/format";
 import { LaterFailed, Photos, pickScan, ScanResult } from "../../shared/pictures";
 import type { Claim, ClaimRow, Status } from "../../shared/types";
 import { ChainBadge, Empty, Experimental, LinkButton, Load, Notice, PageHead, StatusBadge } from "../../shared/ui";
@@ -74,7 +74,7 @@ function Detail({ claim: c, sent }: { claim: Claim; sent: boolean }) {
                 <div><dt>Cause</dt><dd>{c.cause_name}</dd></div>
                 <div><dt>When</dt><dd>{dateTime(c.damage_at)}</dd></div>
                 <div><dt>Policy</dt><dd><Link to={`/policies/${c.policy.id}`}>{c.product_name}</Link></dd></div>
-                <div><dt>Damage</dt><dd>{c.damage_percent != null ? <span className="row" style={{ gap: 8, justifyContent: "flex-end" }}>{percent(c.damage_percent)} flooded{c.test_model ? " (test model)" : ""} <Experimental /></span> : c.checking ? "The flood check is running" : "Manual assessment"}</dd></div>
+                <div><dt>Damage</dt><dd>{c.damage_percent != null ? <span className="row" style={{ gap: 8, justifyContent: "flex-end" }}>{estimate(c.damage_percent)} flooded{c.test_model ? " (test model)" : ""} <Experimental /></span> : c.checking ? "The flood check is running" : "Manual assessment"}</dd></div>
               </dl>
               <p style={{ whiteSpace: "pre-wrap" }}>{c.description}</p>
               <Photos files={c.files} />

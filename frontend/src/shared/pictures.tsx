@@ -1,6 +1,6 @@
 import { Download, MoveHorizontal, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { percent } from "./format";
+import { estimate, floodRange } from "./format";
 import type { Picture, Scan } from "./types";
 import { Button, Dialog, Experimental, Notice } from "./ui";
 
@@ -75,7 +75,7 @@ export function pickScan(scans: Scan[]): { shown?: Scan; failed?: Scan } {
 }
 export const LaterFailed = ({ scan }: { scan?: Scan }) => scan ? <Notice look="warn"><strong>The last check did not work.</strong> {scan.message} You see the result of the check before it.</Notice> : null;
 
-export const Helper = () => <p className="small muted">This result only helps the insurance officer. It does not decide the claim. The model learned from fields in the USA, so it can be wrong on Indian crops.</p>;
+export const Helper = () => <p className="small muted">This is an estimate, the real share can be lower or higher. It only helps the insurance officer and does not decide the claim. The model learned from fields in the USA, so it can be wrong on Indian crops.</p>;
 
 export function ScanProgress({ scan }: { scan: Scan }) {
   const share = scan.state === "running" ? Math.max(0.03, scan.progress) : 0.02;
@@ -88,6 +88,11 @@ export function ScanProgress({ scan }: { scan: Scan }) {
   );
 }
 
+function area(flood: number, crop: number): string {
+  const [from, to] = floodRange(flood).map((share) => +((crop * share) / 100).toFixed(crop < 1 ? 3 : 2));
+  return to === 0 ? "0 ha" : `${from}–${to} ha`;
+}
+
 export function ScanResult({ scan, notes = true }: { scan: Scan; notes?: boolean }) {
   if (scan.state === "queued" || scan.state === "running") return <ScanProgress scan={scan} />;
   if (scan.state === "failed")
@@ -97,8 +102,8 @@ export function ScanResult({ scan, notes = true }: { scan: Scan; notes?: boolean
     <div className="stack">
       <div className="row between">
         <div>
-          <p className="small muted">Flooded part of the crop</p>
-          <p className="big-number" style={{ color: "var(--water)" }}>{flood == null ? "–" : percent(flood)}</p>
+          <p className="small muted">Estimated flooded part</p>
+          <p className="big-number" style={{ color: "var(--water)" }}>{flood == null ? "–" : estimate(flood)}</p>
         </div>
         <Experimental />
       </div>
@@ -111,7 +116,7 @@ export function ScanResult({ scan, notes = true }: { scan: Scan; notes?: boolean
         <span className="key"><i style={{ "--c": "#8b918c" } as React.CSSProperties} />Not part of the field</span>
         {scan.outline && <span className="key"><i style={{ "--c": "#ffcd28" } as React.CSSProperties} />Marked field</span>}
       </div>
-      {scan.flood_area_hectares != null && <p className="small">Flooded area: about <strong>{scan.flood_area_hectares} ha</strong> of {scan.crop_area_hectares} ha crop in the image.</p>}
+      {flood != null && scan.crop_area_hectares != null && <p className="small">Flooded area, estimated: <strong>{area(flood, scan.crop_area_hectares)}</strong> of {scan.crop_area_hectares} ha crop in the image.</p>}
       {notes && !!scan.notes?.length && (
         <ul className="stack tight">{scan.notes.map((n) => <li key={n.code}><Notice look={n.severity === "review" ? "warn" : "calm"}>{n.message}</Notice></li>)}</ul>
       )}

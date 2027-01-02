@@ -291,6 +291,10 @@ def test_an_edited_flood_result_is_noticed_even_after_another_check(farmer, offi
     code = farmer.claim(files=[farmer.upload()["id"], image["id"]])["code"]
     run_scans()
     settle()
+    real = claim_row(db, code).damage_bps
+    edit(db, "update claims set damage_bps = damage_bps + 1 where code = :c", c=code)                      # still in the same range on the screen
+    row = next(r for r in officer.get(f"/claims/{code}/verify")["rows"] if r["label"] == "Damage")
+    assert (row["database"], row["blockchain"], row["same"]) == (f"{(real + 1) / 100:.2f}%", f"{real / 100:.2f}%", False)
     edit(db, "update scans set flood_bps = 9500 where claim_id = (select id from claims where code = :c)", c=code)
     edit(db, "update claims set damage_bps = 9500 where code = :c", c=code)
     assert {DETAILS, "Damage"} <= set(officer.get(f"/claims/{code}/verify")["changed"])

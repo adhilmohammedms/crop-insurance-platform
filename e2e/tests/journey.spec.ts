@@ -37,7 +37,7 @@ test("a new farmer registers, reports a flood, is paid, and nothing can be chang
   await fillClaim(page, "Flood", [photo(), photo()]);
   await page.getByRole("radio", { name: /Normal colours/ }).check();
   await page.getByLabel("Choose the image").setInputFiles(aerial(0.4));
-  await expect(main(page).getByText("40%", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(main(page).getByText("40–45%", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(main(page).getByText("Experimental", { exact: true })).toBeVisible();
   const slider = page.getByRole("slider", { name: /Slide between/ });
   await slider.fill("20");
@@ -132,7 +132,7 @@ test("the officer adds an aerial image later and the farmer sees the map", async
   await dialog.getByRole("radio", { name: /Normal colours/ }).check();
   await dialog.getByLabel("Image file").setInputFiles(aerial(0.25));
   await dialog.getByRole("button", { name: "Add image" }).click();
-  await expect(main(desk).getByText("25%", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(main(desk).getByText("25–30%", { exact: true })).toBeVisible({ timeout: 30_000 });
   await desk.getByRole("button", { name: "Mark the field and check again" }).click();
   const mark = desk.getByRole("dialog", { name: "Mark the field" });
   const area = mark.locator(".marker");
@@ -144,12 +144,12 @@ test("the officer adds an aerial image later and the farmer sees the map", async
   await expect(mark.getByText("Please type a number between 0.1 and 1000, for example 10.")).toBeVisible();   // never ignored silently
   await mark.getByLabel(/Size of one pixel/).fill("10 cm");
   await mark.getByRole("button", { name: "Check this area" }).click();
-  await expect(main(desk).getByText(/^(47|48|49)(\.\d)?%$/).first()).toBeVisible({ timeout: 30_000 });   // half of the marked part is under water
+  await expect(main(desk).getByText("45–50%", { exact: true }).first()).toBeVisible({ timeout: 30_000 });   // half of the marked part is under water
 
   const { page } = await open(browser, farmer.api, { ...info.project.use });
   await page.goto(`/claims/${code}`);
   await expect(page.getByRole("slider", { name: /Slide between/ })).toBeVisible();
-  await expect(main(page).getByText(/^(47|48|49)(\.\d)?%$/).first()).toBeVisible();
+  await expect(main(page).getByText("45–50%", { exact: true }).first()).toBeVisible();
 });
 
 test("other damage never gets a number, and a cause that is not covered is explained", async ({ browser, farmer }, info) => {

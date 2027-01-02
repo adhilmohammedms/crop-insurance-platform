@@ -58,7 +58,10 @@ Short notes on what was chosen and why. Newest topics can be added at the end.
 - The flood scan starts as soon as the farmer adds an aerial image, so the result is usually there before the summary. Sending the claim does not have to wait for it.
 - The officer's confirmation carries a version of the evidence. If something new arrived in the meantime, the officer is asked to look again.
 - If the blockchain refuses a claim, a decision made before is taken back and the officer can press "Record again" once the cause is repaired.
-- **Percentages are rounded down.** 19.97 % is shown as 19.9 %, so it never looks as if a 20 % limit was reached.
+- **The flood share is shown as a range of 5 points**, for example 40–45 % instead of 44.7 %, because one decimal would promise more than the model can do.
+  - The limits of the policies are multiples of 5, so a range never lies on both sides of a limit: 19.97 % is 15–20 %, below a limit of 20 %.
+  - The exact number is still stored, written on the blockchain and compared by *Verify*. It is shown only if the two differ.
+  - **The range is not a guarantee.** On 317 validation tiles with flood (every third one), the share the experts marked was inside the range shown for 41 % of the infrared and 32 % of the colour tiles. It was at most 10 points away from the model's number for 79 % and 74 %. So every result says "estimated", and that the real share can be lower or higher. (`tools/model_eval/range_vs_truth.py`)
 - The officer can enter the size of a pixel on the ground. Only then the flooded area is shown in hectares. It is never guessed.
 
 ## Unsent claims and shared phones

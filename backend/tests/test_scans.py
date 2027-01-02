@@ -6,6 +6,7 @@ from app.models import PushSubscription, Scan
 from app.services import files as store
 from app.services import push
 from app.services.chain import get_chain
+from app.services.verify import estimate
 from conftest import Farmer, aerial, claim_row, days_back, error, photo, run_scans, settle
 from sqlalchemy import select
 
@@ -26,6 +27,10 @@ def test_flood_check_before_sending(farmer, officer, db):
     assert abs(farmer.get(f"/claims/{code}")["damage_percent"] - 40) < 0.5
     record = get_chain().read_claim(code)
     assert record["damage_bps"] == claim_row(db, code).damage_bps
+    damage = next(r for r in farmer.get(f"/claims/{code}/verify")["rows"] if r["label"] == "Damage")
+    assert damage == {"label": "Damage", "database": "40–45%", "blockchain": "40–45%", "same": True}      # a range, like everywhere
+    assert [estimate(bps) for bps in (0, 1, 499, 500, 1997, 2000, 4474, 9999, 10_000)] == [
+        "0%", "0–5%", "0–5%", "5–10%", "15–20%", "20–25%", "40–45%", "95–100%", "95–100%"]
     shown = officer.get(f"/claims/{code}")
     assert shown["trigger"] == {"percent": 20.0, "reached": True}
     codes = {c["code"] for c in shown["checks"]}
