@@ -104,3 +104,40 @@ jobs:
       - if: failure()
         uses: actions/upload-artifact@v4
         with: { name: browser-tests, path: "e2e/playwright-report\ne2e/test-results", retention-days: 5 }
+
+  # the setup of a public server (scripts/server.sh), then the whole demo through its https address
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: e2e/package-lock.json }
+      - run: npm ci --no-audit --no-fund && npx playwright install --with-deps chromium
+        working-directory: e2e
+      - name: stand-in flood models
+        run: docker compose run --rm --no-deps --user 0:0 -v ./models:/out model python make_test_model.py /out
+      - run: sudo CURL_OPTIONS=-k sh scripts/server.sh localhost
+      - name: wait for the demo data
+        run: |
+          code=$(timeout 180 sudo docker wait "$(sudo docker compose ps -aq demo)")
+          [ "$code" = 0 ]
+      - name: the whole demo
+        run: |
+          LOGINS=$(sudo docker compose exec -T api python -m app.cli demo-logins --json)
+          export LOGINS
+          TEST_CERTIFICATE=1 BASE_URL=https://localhost node demo-flow.mjs
+        working-directory: e2e
+      - name: an update keeps the data
+        run: |
+          count() { sudo docker compose exec -T db psql -U crop -tAc "select count(*) from claims where status = 'approved'"; }
+          before=$(count)
+          sudo CURL_OPTIONS=-k sh scripts/server.sh localhost
+          sudo docker wait "$(sudo docker compose ps -aq demo)"
+          echo "paid claims before $before, after $(count)"
+          [ "$before" -gt 0 ] && [ "$before" = "$(count)" ]
+      - if: failure()
+        run: sudo docker compose logs --no-color --tail 200 > e2e/test-results/containers.log 2>&1 || true
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: server, path: e2e/test-results, retention-days: 5 }

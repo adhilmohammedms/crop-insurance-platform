@@ -57,6 +57,19 @@ The link works while this computer is on. Close it with `-Stop` or `--stop`.
 **The link is new after every start.** For the phone that is a different website: an app installed from the old link no longer opens, and a claim
 that was not sent yet stays under the old address. So send open claims before you stop the link, and install the app again from the new one.
 
+## Put it on a server
+
+For a link that stays the same and works while your own computer is off. You need an Ubuntu 24.04 server with 2 processors and 4 GB of memory, a public
+name that points to it, and the open ports 80 and 443.
+
+```
+git clone https://github.com/adhilmohammedms/crop-insurance-platform && cd crop-insurance-platform
+sudo sh scripts/server.sh crop.example.com
+```
+
+Copy the two flood model files into `models/` first (privately, never through this repo), or add `--without-model`. The script installs Docker, builds
+and starts everything, and gets a free HTTPS certificate. To update: `git pull`, then run the script again. The data stays.
+
 ## A five-minute tour
 
 1. **Farmer:** log in as the first demo farmer, *Report damage*, choose a field and *Flood*, add photos and send. Or open a claim that is already there.

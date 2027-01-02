@@ -1,0 +1,8 @@
+# Only on a public server (docker-compose.server.yml): gets a free certificate for SITE_HOST and passes everything
+# on to the website. The visitor's address is always overwritten here, so nobody can pretend to be someone else.
+{$SITE_HOST} {
+	reverse_proxy web:8081 {
+		header_up CF-Connecting-IP {remote_host}
+		lb_try_duration 10s
+	}
+}
